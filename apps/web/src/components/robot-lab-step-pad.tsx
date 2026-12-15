@@ -41,6 +41,7 @@ export function ArmStepPad({ lab }: { lab: RobotLabState }) {
     state,
     stepArm,
   } = lab;
+  const big = lab.cameraWorkspace === 'big';
   const [enabled, setEnabled] = useState(false);
   const [fresh, setFresh] = useState(false);
   const [last, setLast] = useState('');
@@ -64,7 +65,11 @@ export function ArmStepPad({ lab }: { lab: RobotLabState }) {
   function lockReason() {
     if (!online) return 'Connect the robot service.';
     if (!state?.capabilities?.arm_steps) return 'Update the robot companion to use step controls.';
-    if (!active) return 'Start joint control below, then enable steps.';
+    if (!active)
+      return big
+        ? 'Locked · Exit Big Picture to start joint control.'
+        : 'Start joint control below, then enable steps.';
+    if (session?.mode !== 'manual') return 'Start your own manual session.';
     if (!ownsSession || !session?.torque_enabled) return 'Start your own manual session.';
     if (partialControl) return 'Select all six motors in Joint setup.';
     if (recording?.active) return 'Finish recording before stepping.';
@@ -106,34 +111,59 @@ export function ArmStepPad({ lab }: { lab: RobotLabState }) {
   }
   return (
     <section className="robot-lab-step-pad" data-session={active} aria-label="Arm step controls">
-      <div className="step-row">
-        <strong>Move tip</strong>
-        <span>5 mm · relative to base</span>
-      </div>
-      <div className="step-plane" role="group" aria-label="Horizontal movement">
-        {button('forward')}
-        {button('left')}
-        <span className="step-base" aria-hidden="true">
-          Base
+      {big ? (
+        <div className="big-actions">
+          {button('forward')}
+          {button('back')}
+          {button('left')}
+          {button('right')}
+          {button('up')}
+          {button('down')}
+          {button('open')}
+          {button('close')}
+        </div>
+      ) : (
+        <>
+          <div className="step-row">
+            <strong>Move tip</strong>
+            <span>5 mm · relative to base</span>
+          </div>
+          <div className="step-plane" role="group" aria-label="Horizontal movement">
+            {button('forward')}
+            {button('left')}
+            <span className="step-base" aria-hidden="true">
+              Base
+            </span>
+            {button('right')}
+            {button('back')}
+          </div>
+          <div className="step-pair" role="group" aria-label="Height">
+            {button('up')}
+            {button('down')}
+          </div>
+          <div className="step-row">
+            <strong>Gripper</strong>
+            <span>
+              {typeof session?.positions.gripper === 'number'
+                ? Math.round(session.positions.gripper) + '% open · '
+                : ''}
+              5% per step
+            </span>
+          </div>
+          <div className="step-pair" role="group" aria-label="Gripper opening">
+            {button('open')}
+            {button('close')}
+          </div>
+        </>
+      )}
+      {big && (
+        <span className="big-units">
+          5 mm from base · Grip step 5%
+          {typeof session?.positions.gripper === 'number'
+            ? ' · ' + Math.round(session.positions.gripper) + '% open'
+            : ''}
         </span>
-        {button('right')}
-        {button('back')}
-      </div>
-      <div className="step-pair" role="group" aria-label="Height">
-        {button('up')}
-        {button('down')}
-      </div>
-      <div className="step-row">
-        <strong>Gripper</strong>
-        <span>
-          {typeof session?.positions.gripper === 'number' ? Math.round(session.positions.gripper) + '% open · ' : ''}5%
-          per step
-        </span>
-      </div>
-      <div className="step-pair" role="group" aria-label="Gripper opening">
-        {button('open')}
-        {button('close')}
-      </div>
+      )}
       {active && (
         <label className="robot-lab-check">
           <input
@@ -151,10 +181,12 @@ export function ArmStepPad({ lab }: { lab: RobotLabState }) {
       <p className="step-status" role="status">
         {(!fresh && last && enabled ? last : unavailable) || last || (enabled ? 'Ready for one step' : 'Steps locked')}
       </p>
-      <p className="robot-lab-subtle">
-        Forward is +X, left is +Y and up is +Z from the base. Tip travel is estimated. Watch for obstacles and changes
-        in wrist angle.
-      </p>
+      {!big && (
+        <p className="robot-lab-subtle">
+          Forward is +X, left is +Y and up is +Z from the base. Tip travel is estimated. Watch for obstacles and changes
+          in wrist angle.
+        </p>
+      )}
     </section>
   );
 }

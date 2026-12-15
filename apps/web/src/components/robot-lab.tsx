@@ -18,7 +18,8 @@ import './robot-lab.css';
 
 export function RobotLab() {
   const lab = useRobotLab();
-  const cameraWorkspace = lab.cameraWorkspace && stepForCamera(lab.step);
+  const big = lab.cameraWorkspace === 'big' && lab.step === 3;
+  const cameraWorkspace = !!lab.cameraWorkspace && stepForCamera(lab.step);
   const root = useCameraWorkspace(cameraWorkspace, () => lab.setCameraWorkspace(false));
   const {
     active,
@@ -46,34 +47,42 @@ export function RobotLab() {
   return (
     <div
       ref={root}
-      className={cameraWorkspace ? 'robot-lab robot-lab-camera-workspace' : 'robot-lab'}
+      className={
+        big ? 'robot-lab robot-lab-big' : cameraWorkspace ? 'robot-lab robot-lab-camera-workspace' : 'robot-lab'
+      }
       role={cameraWorkspace ? 'dialog' : undefined}
       aria-modal={cameraWorkspace || undefined}
-      aria-label={cameraWorkspace ? 'Large camera view' : undefined}
+      aria-label={big ? 'Big Picture' : cameraWorkspace ? 'Large camera view' : undefined}
     >
       <div className="robot-lab-statusbar">
-        <div className="robot-lab-connection">
-          <span className={`robot-lab-dot${online ? ' online' : ''}`} />
-          <div>
-            <strong>
-              {status.isPending
-                ? 'Looking for devices…'
-                : online
-                  ? `${lab.catalog.filter((d) => d.connected).length} USB devices connected`
-                  : 'Device connection service unavailable'}
-            </strong>
-            <small>
-              {online
-                ? active
-                  ? `${session?.mode} · ${session?.robot_id ?? robotId} · Torque ${session?.torque_enabled ? 'on' : 'off'}`
-                  : 'Open a device to configure its motors and calibration.'
-                : (state?.message ??
-                  status.error?.message ??
-                  'Start the robot connection service on the computer with the USB cables.')}
-            </small>
+        {big ? (
+          <strong className="big-state">
+            {!online ? 'Disconnected' : session?.torque_enabled ? 'Torque on' : 'Torque off'}
+          </strong>
+        ) : (
+          <div className="robot-lab-connection">
+            <span className={`robot-lab-dot${online ? ' online' : ''}`} />
+            <div>
+              <strong>
+                {status.isPending
+                  ? 'Looking for devices…'
+                  : online
+                    ? `${lab.catalog.filter((d) => d.connected).length} USB devices connected`
+                    : 'Device connection service unavailable'}
+              </strong>
+              <small>
+                {online
+                  ? active
+                    ? `${session?.mode} · ${session?.robot_id ?? robotId} · Torque ${session?.torque_enabled ? 'on' : 'off'}`
+                    : 'Open a device to configure its motors and calibration.'
+                  : (state?.message ??
+                    status.error?.message ??
+                    'Start the robot connection service on the computer with the USB cables.')}
+              </small>
+            </div>
           </div>
-        </div>
-        {cameraWorkspace && <CameraRecordingStatus lab={lab} />}
+        )}
+        {cameraWorkspace && !big && <CameraRecordingStatus lab={lab} />}
         <div className="robot-lab-status-actions">
           {cameraWorkspace && (
             <button
@@ -81,17 +90,19 @@ export function RobotLab() {
               data-camera-workspace-exit
               onClick={() => lab.setCameraWorkspace(false)}
             >
-              Exit large view
+              {big ? 'Exit Big Picture' : 'Exit large view'}
             </button>
           )}
-          <button className="text-button" onClick={() => void restart()} disabled={checkingConnection}>
-            {checkingConnection ? 'Restarting…' : 'Restart devices'}
-          </button>
-          {(active || session?.torque_enabled || session?.error || pending === 'Arm stopped.') && (
+          {!big && (
+            <button className="text-button" onClick={() => void restart()} disabled={checkingConnection}>
+              {checkingConnection ? 'Restarting…' : 'Restart devices'}
+            </button>
+          )}
+          {(big || active || session?.torque_enabled || session?.error || pending === 'Arm stopped.') && (
             <button
               className="danger-button robot-lab-stop"
               onClick={stop}
-              disabled={!state?.ok && !active}
+              disabled={(!state?.ok && !active) || (big && !active && !session?.torque_enabled && !session?.error)}
               aria-label="Stop arm and disable torque"
             >
               <span />
@@ -100,36 +111,38 @@ export function RobotLab() {
           )}
         </div>
       </div>
-      <nav className="robot-lab-main-tabs" aria-label="Robot Lab tabs">
-        {[
-          { title: 'Devices', step: 0 },
-          { title: 'Teleoperation', step: 3 },
-          { title: 'Record', step: 4 },
-          { title: 'Run policy', step: 5 },
-          { title: 'AI collection', step: 6 },
-        ].map((item) => (
-          <button
-            key={item.title}
-            aria-current={(step < 3 ? 0 : step) === item.step ? 'page' : undefined}
-            className={(step < 3 ? 0 : step) === item.step ? 'selected' : ''}
-            disabled={
-              busy ||
-              (active &&
-                (item.step === 0 ||
-                  session?.mode === 'calibration' ||
-                  session?.mode === 'setup' ||
-                  session?.mode === 'verification'))
-            }
-            onClick={() => {
-              if (item.step === 0) lab.setSelectedDeviceId(null);
-              if (!stepForCamera(item.step)) lab.setCameraWorkspace(false);
-              lab.openStep(item.step);
-            }}
-          >
-            {item.title}
-          </button>
-        ))}
-      </nav>
+      {!big && (
+        <nav className="robot-lab-main-tabs" aria-label="Robot Lab tabs">
+          {[
+            { title: 'Devices', step: 0 },
+            { title: 'Teleoperation', step: 3 },
+            { title: 'Record', step: 4 },
+            { title: 'Run policy', step: 5 },
+            { title: 'AI collection', step: 6 },
+          ].map((item) => (
+            <button
+              key={item.title}
+              aria-current={(step < 3 ? 0 : step) === item.step ? 'page' : undefined}
+              className={(step < 3 ? 0 : step) === item.step ? 'selected' : ''}
+              disabled={
+                busy ||
+                (active &&
+                  (item.step === 0 ||
+                    session?.mode === 'calibration' ||
+                    session?.mode === 'setup' ||
+                    session?.mode === 'verification'))
+              }
+              onClick={() => {
+                if (item.step === 0) lab.setSelectedDeviceId(null);
+                if (!stepForCamera(item.step)) lab.setCameraWorkspace(false);
+                lab.openStep(item.step);
+              }}
+            >
+              {item.title}
+            </button>
+          ))}
+        </nav>
+      )}
       <div className="robot-lab-notices">
         {step !== 2 && showError(error) && error && <HardwareNotice label="Latest operation error" message={error} />}
         {step !== 2 &&
@@ -149,7 +162,7 @@ export function RobotLab() {
             }
           />
         )}
-        {hasCalibrationStatus && <RobotLabCalibrationReadiness lab={lab} />}
+        {!big && hasCalibrationStatus && <RobotLabCalibrationReadiness lab={lab} />}
         {(reconnecting || (!online && localCalibrationRef.current)) && (
           <p className="robot-lab-event robot-lab-warning" role="status">
             {localCalibrationRef.current
@@ -157,7 +170,7 @@ export function RobotLab() {
               : 'Reconnecting… Motion controls are paused; the motor watchdog remains active.'}
           </p>
         )}
-        {notice && (
+        {!big && notice && (
           <p className="robot-lab-event" role="status">
             {notice}
           </p>
@@ -193,7 +206,7 @@ export function RobotLab() {
             {step === 4 && <RobotLabRecord lab={lab} />}
             {step === 5 && <RobotLabPolicy lab={lab} />}
             {step === 6 && <RobotLabCollection lab={lab} />}
-            {busy && (
+            {busy && !big && (
               <p className="robot-lab-subtle" role="status" style={{ marginTop: 16 }}>
                 {pending === 'Arm stopped.'
                   ? 'Stopping the arm… Keep supporting it while torque is released and motor cleanup finishes.'
@@ -204,7 +217,7 @@ export function RobotLab() {
           <RobotLabCamera lab={lab} />
         </div>
       )}
-      <RobotLabDiagnostics diagnostics={state?.diagnostics} />
+      {!big && <RobotLabDiagnostics diagnostics={state?.diagnostics} />}
     </div>
   );
 }

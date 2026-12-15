@@ -2119,3 +2119,257 @@
     width: 42px;
   }
 }
+
+/* Big Picture dedicates the upper area to uncropped views. Keep every target stationary between steps. */
+.robot-lab-big {
+  --canvas: #101419;
+  --surface: #192029;
+  --ink: #f6f8fc;
+  --muted: #b5bfce;
+  --line: #364252;
+  --accent: #86caff;
+  --selected: #202c3b;
+  --subtle: #192029;
+  position: fixed;
+  inset: 0;
+  height: 100dvh;
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  padding: clamp(8px, 1.2vw, 20px);
+  padding-top: 8px;
+  gap: 10px;
+  color: var(--ink);
+  background: var(--canvas);
+  color-scheme: dark;
+}
+.robot-lab-big .robot-lab-statusbar {
+  position: static;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 0;
+  background: transparent;
+  border: none;
+  gap: 6px;
+}
+.robot-lab-big .big-state {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.robot-lab-big .robot-lab-status-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: nowrap;
+  width: auto;
+}
+.robot-lab-big .robot-lab-status-actions button {
+  font-size: 14px;
+  padding: 10px 16px;
+  height: 42px;
+  white-space: nowrap;
+}
+.robot-lab-big .robot-lab-status-actions .secondary-button {
+  color: var(--ink);
+  background: var(--surface);
+  border-color: var(--line);
+}
+.robot-lab-big .robot-lab-stop {
+  background: #cc343e;
+  color: white;
+  border: 1px solid #ff737d;
+  font-weight: 700;
+}
+.robot-lab-big .robot-lab-notices {
+  max-height: 20dvh;
+  overflow: auto;
+}
+.robot-lab-big .robot-lab-notices:empty {
+  display: none;
+}
+.robot-lab-big .robot-lab-grid {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  align-items: stretch;
+  gap: 12px;
+}
+.robot-lab-big .robot-lab-main,
+.robot-lab-big .robot-lab-side,
+.robot-lab-big .robot-lab-card {
+  position: static;
+  margin: 0;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  background: transparent;
+  border: none;
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+}
+.robot-lab-big .robot-lab-side {
+  grid-row: 1;
+}
+.robot-lab-big .robot-lab-camera-views {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  gap: 10px;
+  height: 100%;
+}
+.robot-lab-big .robot-lab-camera-views[data-single='true'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+.robot-lab-big .robot-lab-cameras .robot-lab-camera-tile {
+  position: relative;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  display: block;
+  min-height: 0;
+  min-width: 0;
+  background: transparent;
+}
+.robot-lab-big .robot-lab-camera-tile-heading {
+  position: absolute;
+  bottom: 10px;
+  left: 10px;
+  z-index: 2;
+  color: white;
+  background: #0d121bd9;
+  border-radius: 6px;
+  padding: 5px 10px;
+  max-width: calc(100% - 20px);
+}
+.robot-lab-big .robot-lab-camera-tile-heading strong {
+  color: white;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.robot-lab-big .robot-lab-camera {
+  aspect-ratio: auto;
+  width: 100%;
+  height: 100%;
+  background: #050709;
+}
+.robot-lab-big .robot-lab-camera img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.robot-lab-big .robot-lab-step-pad {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  max-width: none;
+  gap: 8px 16px;
+  margin: 0;
+}
+.robot-lab-big .big-actions {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: clamp(5px, 0.7vw, 14px);
+}
+.robot-lab-big .big-actions button {
+  grid-column: auto;
+  min-height: clamp(78px, 12vh, 152px);
+  padding: 6px 3px;
+  font-size: clamp(15px, 1.38vw, 28px);
+  gap: 6px;
+  border-radius: 12px;
+}
+.robot-lab-big .big-actions button:disabled {
+  opacity: 1;
+  color: #b2bfd0;
+  background: #1a222c;
+  cursor: not-allowed;
+}
+.robot-lab-big .big-actions button span {
+  font-size: clamp(23px, 2.35vw, 45px);
+}
+.robot-lab-big .big-actions button:nth-child(n + 5) span {
+  color: #81dfc1;
+}
+.robot-lab-big .big-actions button:nth-child(n + 7) span {
+  color: #ffd279;
+}
+.robot-lab-big .big-actions button:enabled:hover {
+  background: #284361;
+}
+.robot-lab-big .step-status,
+.robot-lab-big .big-units,
+.robot-lab-big .robot-lab-check {
+  font-size: clamp(12px, 1vw, 17px);
+  line-height: 1.25;
+  margin: 0;
+  padding: 4px 0;
+  color: var(--muted);
+  background: none;
+}
+.robot-lab-big .step-status {
+  min-width: min(320px, 100%);
+  text-align: right;
+  color: var(--ink);
+}
+.robot-lab-big .robot-lab-check {
+  color: var(--ink);
+}
+@media (max-width: 1050px) {
+  .robot-lab-big .big-actions {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .robot-lab-big .big-actions button {
+    min-height: clamp(58px, 9vh, 88px);
+    font-size: 14px;
+    gap: 3px;
+  }
+  .robot-lab-big .robot-lab-step-pad {
+    gap: 4px 8px;
+  }
+  .robot-lab-big .step-status {
+    min-width: 0;
+    text-align: left;
+  }
+  .robot-lab-big .robot-lab-status-actions button {
+    font-size: 12px;
+    padding: 8px;
+  }
+  .robot-lab-big .big-state {
+    font-size: 12px;
+  }
+  .robot-lab-big .robot-lab-camera-tile-heading strong {
+    font-size: 11px;
+  }
+}
+@media (max-aspect-ratio: 4/5) {
+  .robot-lab-big .robot-lab-camera-views[data-many='false'] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-height: 510px) {
+  .robot-lab-big .big-actions button {
+    min-height: 36px;
+    gap: 2px;
+    font-size: 12px;
+    flex-direction: row;
+  }
+  .robot-lab-big .big-actions button span {
+    font-size: 16px;
+  }
+  .robot-lab-big .big-units {
+    display: none;
+  }
+  .robot-lab-big .robot-lab-grid {
+    gap: 5px;
+  }
+}

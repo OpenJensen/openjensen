@@ -53,6 +53,9 @@ export function RobotLabTeleoperate({ lab }: { lab: RobotLabState }) {
   } = lab;
   const [showSteps, setShowSteps] = useState(false);
   const manual = active ? session?.mode === 'manual' : mode === 'manual';
+  if (lab.cameraWorkspace === 'big') {
+    return <ArmStepPad lab={lab} key={String(session?.generation) + '/' + lab.selectedCameraIndices.join(',')} />;
+  }
   return (
     <>
       <div className="robot-lab-panel-heading robot-lab-step-heading">

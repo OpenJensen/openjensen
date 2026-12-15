@@ -1170,6 +1170,61 @@ test('failed center capture stays at the interrupted stage and requires an expli
   expect(state.errors).toEqual([]);
 });
 
+test('Big Picture keeps only selected cameras and single-step controls without starting motors', async ({
+  page,
+}, testInfo) => {
+  const state = await fixture(page, true);
+  Object.assign(state.status.capabilities, { timed_preview: true, arm_steps: true, multi_camera_recording: true });
+  state.cameras.push(
+    { index: 4, name: 'Wrist USB', width: 640, height: 480 },
+    { index: 5, name: 'Unused', width: 640, height: 480 },
+  );
+  let sequence = 100;
+  await page.route('**/api/v1/robot-lab/camera.jpg?**', (route) =>
+    route.fulfill({
+      status: 200,
+      headers: { 'X-Capture-Us': String(++sequence) },
+      contentType: 'image/png',
+      body: pixel,
+    }),
+  );
+  await page.reload();
+  await openTab(page, 'Teleoperate');
+  await page.getByRole('switch', { name: /Wrist USB/ }).click();
+  const enter = page.getByRole('button', { name: 'Big Picture', exact: true });
+  const view = page.getByRole('dialog', { name: 'Big Picture' });
+  await expect(enter).toBeVisible();
+  await enter.click();
+  await expect(view.locator('.robot-lab-camera-live')).toHaveCount(2);
+  await expect(view.getByText('Unused')).toHaveCount(0);
+  await expect(view.getByRole('navigation')).toHaveCount(0);
+  await expect(view.getByRole('slider')).toHaveCount(0);
+  await expect(view.getByRole('button', { name: /Restart devices|Enable & move|Enlarge|Joint setup/ })).toHaveCount(0);
+  for (const name of ['Forward', 'Back', 'Left', 'Right', 'Up', 'Down', 'Open gripper', 'Close gripper']) {
+    const button = view.getByRole('button', { name, exact: true });
+    await expect(button).toBeInViewport({ ratio: 0.95 });
+    await expect(button).toBeDisabled();
+  }
+  expect(writes(state, '/control/start')).toHaveLength(0);
+  await page.keyboard.press('Escape');
+  await expect(view).toHaveCount(0);
+  await startManual(page);
+  await enter.click();
+  const stop = view.getByRole('button', { name: 'Stop arm and disable torque' });
+  await expect(stop).toBeInViewport();
+  const unlock = view.getByRole('checkbox', { name: /Enable steps/ });
+  await unlock.check();
+  await page.screenshot({ path: testInfo.outputPath('big-picture.png') });
+  await view.getByRole('button', { name: 'Forward', exact: true }).dblclick();
+  await expect.poll(() => writes(state, '/control/step').length).toBe(1);
+  await view.getByRole('button', { name: 'Exit Big Picture' }).click();
+  await enter.click();
+  await expect(unlock).not.toBeChecked();
+  await stop.click();
+  await expect.poll(() => writes(state, '/stop').length).toBe(1);
+  expect(state.errors).toEqual([]);
+});
+
 test('step controls require fresh views, send one action per click and keep Stop accessible', async ({
   page,
 }, testInfo) => {

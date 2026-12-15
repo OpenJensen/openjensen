@@ -95,7 +95,7 @@ export function useRobotLab() {
   const [cameraIndex, setCameraIndex] = useState(0);
   const [additionalCameraIndices, setAdditionalCameraIndices] = useState<number[]>([]);
   const [preview, setPreview] = useState(false);
-  const [cameraWorkspace, setCameraWorkspace] = useState(false);
+  const [cameraWorkspace, setCameraWorkspace] = useState<false | 'large' | 'big'>(false);
   // The views a chosen policy was trained on, each with the camera feeding it; the
   // preview beside Run policy shows exactly these, named as the policy names them.
   const [policyViews, setPolicyViews] = useState<{ view: string; index: number }[]>([]);
