@@ -1170,6 +1170,33 @@ test('failed center capture stays at the interrupted stage and requires an expli
   expect(state.errors).toEqual([]);
 });
 
+test('timed preview waits at the camera before the next 30 fps frame is due', async ({ page }) => {
+  await page.clock.install();
+  const state = await fixture(page, true);
+  Object.assign(state.status.capabilities, { timed_preview: true });
+  const requests: string[] = [];
+  await page.route('**/api/v1/robot-lab/camera.jpg?**', (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.get('preview') !== 'fast') return route.fallback();
+    const after = query.get('after')!;
+    requests.push(after);
+    return route.fulfill({
+      status: after === '0' ? 200 : 204,
+      headers: { 'X-Capture-Us': '1000000' },
+      contentType: 'image/png',
+      body: after === '0' ? pixel : undefined,
+    });
+  });
+  await page.reload();
+  await openTab(page, 'Teleoperate');
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)));
+  await page.getByRole('button', { name: 'Big Picture', exact: true }).click();
+  await expect(page.locator('.robot-lab-camera-live')).toHaveCount(1);
+  await page.clock.runFor(24);
+  await expect.poll(() => requests).toContain('1000000');
+  expect(requests.filter((after) => after === '1000000')).toHaveLength(1);
+});
+
 test('Big Picture keeps only selected cameras and single-step controls without starting motors', async ({
   page,
 }, testInfo) => {

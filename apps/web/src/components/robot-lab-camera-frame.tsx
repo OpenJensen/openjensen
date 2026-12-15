@@ -75,9 +75,12 @@ function TimedPreview({ index, indices, stamp, frames, alt, onError }: FrameProp
             setStatus('Feed delayed');
           }
         }
-        // One request and one decode at a time, including over a tunnel.
+        // The server waits for a newer capture. A second 30 Hz clock here
+        // drifts past the next frame. Only throttle unusually fast responses.
         if (signal.aborted) throw new Error('Camera response timed out');
-        next = setTimeout(() => void poll(), Math.max(0, 1000 / 30 - (performance.now() - start)));
+        const wait = 1000 / 60 - (performance.now() - start);
+        if (wait > 0) next = setTimeout(() => void poll(), wait);
+        else void poll();
       } catch {
         if (!disposed) {
           seen.delete(index);
