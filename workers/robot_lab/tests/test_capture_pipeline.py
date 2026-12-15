@@ -232,6 +232,30 @@ class LatestCameraTests(unittest.TestCase):
                 pool.close()
         self.assertFalse(pool.handles or pool.readers or pool.last_frames)
 
+    def test_fast_preview_encodes_only_new_frames_and_preserves_capture(self):
+        pool = CameraPool()
+        pool.readers[2] = (Mock(is_alive=lambda: True), threading.Event())
+        original = SimpleNamespace(shape=(1080, 1920, 3))
+        pool.last_frames[2] = original
+        pool.frame_times[2] = time.monotonic()
+        cv = SimpleNamespace(
+            resize=Mock(return_value="small"),
+            imencode=Mock(return_value=(True, SimpleNamespace(tobytes=lambda: b"jpeg"))),
+            IMWRITE_JPEG_QUALITY=1,
+        )
+        with patch.dict(sys.modules, cv2=cv):
+            data, stamp = pool.preview_jpeg(2, [2], after=0, shared=True)
+            self.assertEqual(data, b"jpeg")
+            self.assertEqual(stamp, int(pool.frame_times[2] * 1_000_000))
+            cv.resize.assert_called_once_with(original, (960, 540))
+            self.assertIs(pool.last_frames[2], original)
+            self.assertEqual(pool.preview_jpeg(2, [2], after=stamp, shared=True), (None, stamp))
+            cv.imencode.assert_called_once()
+            pool.frame_times[2] = time.monotonic() - 1
+            with self.assertRaises(TimeoutError):
+                pool.preview_jpeg(2, [2], after=0, shared=True)
+        pool.close()
+
     def test_recording_preview_rejects_stale_reader_frames_without_waiting_for_device(self):
         pool = CameraPool()
         pool.readers[2] = (Mock(is_alive=lambda: True), threading.Event())

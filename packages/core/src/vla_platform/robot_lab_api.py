@@ -348,16 +348,20 @@ async def proxy(path: str, request: Request):
         if len(str(request.url.query)) > 2048:
             raise HTTPException(413, "Robot Lab query is too large")
         image = path == "camera.jpg"
+        headers = {"Cache-Control": "no-store"}
         result = await bridge.request(
             request.method,
             path,
             payload=payload,
             query=list(request.query_params.multi_items()),
             image=image,
+            **({"image_headers": headers} if image else {}),
         )
         if image:
             content, media_type = result
-            return Response(content, media_type=media_type, headers={"Cache-Control": "no-store"})
+            return Response(
+                content, status_code=200 if content else 204, media_type=media_type, headers=headers
+            )
         return JSONResponse(result, headers={"Cache-Control": "no-store"})
     except RobotLabError as exc:
         raise HTTPException(exc.status, str(exc)) from None

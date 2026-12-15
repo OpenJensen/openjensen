@@ -308,7 +308,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_origins=sorted(LOCAL_ORIGINS),
         allow_methods=["GET", "POST", "PUT", "DELETE"],
         allow_headers=["Content-Type", "Idempotency-Key"],
-        expose_headers=["Idempotency-Key", "X-Next-Offset", "X-Total-Count"],
+        expose_headers=["Idempotency-Key", "X-Next-Offset", "X-Total-Count", "X-Capture-Us"],
     )
 
     @app.middleware("http")

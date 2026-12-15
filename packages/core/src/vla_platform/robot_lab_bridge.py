@@ -140,7 +140,9 @@ class RobotLabBridge:
             chunks.append(chunk)
         return b"".join(chunks)
 
-    async def request(self, method, path, *, payload=None, query=None, image=False):
+    async def request(
+        self, method, path, *, payload=None, query=None, image=False, image_headers=None
+    ):
         config = self.config()
         # Episode compression and final metadata can exceed an ordinary device read.
         seconds = (
@@ -172,6 +174,9 @@ class RobotLabBridge:
                     content_type = response.headers.get("content-type", "").split(";")[0]
                     if content_type not in {"image/jpeg", "image/png"}:
                         raise RobotLabError("The local companion did not return a camera image.")
+                    stamp = response.headers.get("X-Capture-Us", "")
+                    if image_headers is not None and re.fullmatch(r"[0-9]{1,16}", stamp):
+                        image_headers["X-Capture-Us"] = stamp
                     return raw, content_type
                 try:
                     body = self.sanitize(strict_json(raw), config)

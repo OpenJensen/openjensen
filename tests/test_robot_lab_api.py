@@ -171,6 +171,26 @@ def test_camera_returns_only_bounded_images_and_never_cache(tmp_path, monkeypatc
     asyncio.run(companion.close())
 
 
+def test_preview_forwards_only_capture_time_and_no_duplicate_frame(tmp_path):
+    connection(tmp_path)
+
+    def handler(request):
+        return httpx.Response(
+            204 if "after" in request.url.params else 200,
+            content=b"" if "after" in request.url.params else b"jpeg",
+            headers={"content-type": "image/jpeg", "x-capture-us": "123", "x-private": TOKEN},
+        )
+
+    companion = bridge(tmp_path, handler)
+    with browser(tmp_path, companion) as client:
+        for suffix, status in [("", 200), ("&after=123", 204)]:
+            response = client.get("/api/v1/robot-lab/camera.jpg?index=2&preview=fast" + suffix)
+            assert response.status_code == status
+            assert response.headers["x-capture-us"] == "123"
+            assert "x-private" not in response.headers
+    asyncio.run(companion.close())
+
+
 def fixture_files():
     root = Path(__file__).parent / "fixtures" / "lerobot_v3_preview"
     return {

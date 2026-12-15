@@ -882,6 +882,7 @@ class RobotLab:
                 "move_to_middle": hardware,
                 "middle_tolerance": hardware,
                 "partial_control": hardware,
+                "timed_preview": True,
                 "joint_sliders": hardware,
                 "large_joint_steps": hardware,
                 "recording": hardware
@@ -3055,9 +3056,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise RequestError(
                         "Choose up to four distinct preview cameras including this view"
                     )
-                image = (
-                    lab.camera.cached_jpeg(index)
-                    if lab.mode == "policy"
+                shared = (
+                    lab.mode == "policy"
                     or (
                         lab.agent_collection.state.get("status") == "recording"
                         and index in lab.agent_collection.indices
@@ -3067,6 +3067,27 @@ class Handler(BaseHTTPRequestHandler):
                         and not lab.writer.finalized
                         and index in (lab.camera_indices or [lab.camera_index])
                     )
+                )
+                if query.get("preview") == ["fast"] and hasattr(lab.camera, "preview_jpeg"):
+                    after = int(query.get("after", ["0"])[0])
+                    image, stamp = lab.camera.preview_jpeg(index, keep, after=after, shared=shared)
+                    self.send_response(200 if image is not None else 204)
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("X-Capture-Us", str(stamp))
+                    self.send_header("Content-Type", "image/jpeg")
+                    if image is not None:
+                        self.send_header("Content-Length", str(len(image)))
+                    # Reuse the authenticated loopback transport across frames.
+                    # BaseHTTPRequestHandler calls _authenticate on every request.
+                    self.connection.settimeout(8)
+                    self.end_headers()
+                    if image is not None:
+                        self.wfile.write(image)
+                    return
+                image = (
+                    lab.camera.cached_jpeg(index)
+                    if shared
                     else lab.camera.jpeg(index, keep_indices=keep)
                     if len(keep) > 1
                     else lab.camera.jpeg(index)

@@ -184,6 +184,13 @@ export function RobotLabCamera({ lab }: { lab: RobotLabState }) {
                         key={`${index}/${previewStamp}/${indices.join(',')}`}
                         index={index}
                         indices={indices}
+                        frames={lab.displayedFrames}
+                        timed={
+                          !!state?.capabilities?.timed_preview &&
+                          lab.step === 3 &&
+                          !recording?.active &&
+                          lab.session?.mode !== 'policy'
+                        }
                         stamp={previewStamp}
                         large={large && (expandedCamera === null || expandedCamera === index)}
                         alt={

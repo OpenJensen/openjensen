@@ -1,23 +1,112 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { robotApi } from '@/lib/robot-api';
 
-export function RobotLabCameraFrame({
-  index,
-  indices,
-  stamp,
-  large,
-  alt,
-  onError,
-}: {
+type FrameProps = {
   index: number;
   indices: number[];
   stamp: number;
   large: boolean;
   alt: string;
   onError: () => void;
-}) {
+  frames: RefObject<Map<number, { capture: number; displayed: number }>>;
+  timed: boolean;
+};
+
+export function RobotLabCameraFrame(props: FrameProps) {
+  return props.timed ? <TimedPreview {...props} /> : <SnapshotPreview {...props} />;
+}
+
+function TimedPreview({ index, indices, stamp, frames, alt, onError }: FrameProps) {
+  const image = useRef<HTMLImageElement>(null);
+  const [status, setStatus] = useState('Loading camera…');
+  const url = robotApi.cameraUrl(index, stamp, indices);
+  const fail = useRef(onError);
+  useEffect(() => {
+    fail.current = onError;
+  }, [onError]);
+  useEffect(() => {
+    const element = image.current!;
+    const seen = frames.current;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let after = 0,
+      count = 0,
+      since = performance.now(),
+      last = since;
+    let current = '',
+      next: ReturnType<typeof setTimeout>;
+    const watch = setInterval(() => {
+      if (performance.now() - last > 350) {
+        seen.delete(index);
+        setStatus('Feed delayed');
+      }
+    }, 100);
+    async function poll() {
+      const start = performance.now();
+      const deadline = setTimeout(() => controller.abort(), after ? 2500 : 10000);
+      try {
+        const response = await fetch(url + '&preview=fast&after=' + after, { cache: 'no-store', signal });
+        if (!response.ok) throw new Error('Camera unavailable');
+        const capture = Number(response.headers.get('X-Capture-Us'));
+        if (!Number.isSafeInteger(capture) || capture <= 0) throw new Error('Missing capture time');
+        if (response.status !== 204 && capture > after) {
+          const blob = await response.blob();
+          if (signal.aborted) throw new Error('Camera response timed out');
+          if (current) URL.revokeObjectURL(current);
+          current = URL.createObjectURL(blob);
+          element.src = current;
+          await element.decode();
+          if (signal.aborted) throw new Error('Camera response timed out');
+          after = capture;
+          last = performance.now();
+          const elapsed = last - since;
+          count++;
+          if (last - start <= 350) {
+            seen.set(index, { capture, displayed: last });
+            if (elapsed >= 1000) {
+              setStatus('LIVE · ' + Math.round((count * 1000) / elapsed) + ' fps');
+              count = 0;
+              since = last;
+            } else setStatus((value) => (value.startsWith('LIVE') ? value : 'LIVE'));
+          } else {
+            seen.delete(index);
+            setStatus('Feed delayed');
+          }
+        }
+        // One request and one decode at a time, including over a tunnel.
+        if (signal.aborted) throw new Error('Camera response timed out');
+        next = setTimeout(() => void poll(), Math.max(0, 1000 / 30 - (performance.now() - start)));
+      } catch {
+        if (!disposed) {
+          seen.delete(index);
+          fail.current();
+        }
+      } finally {
+        clearTimeout(deadline);
+      }
+    }
+    let disposed = false;
+    void poll();
+    return () => {
+      disposed = true;
+      controller.abort();
+      clearTimeout(next);
+      clearInterval(watch);
+      seen.delete(index);
+      if (current) URL.revokeObjectURL(current);
+    };
+  }, [url, frames, index]);
+  return (
+    <>
+      <img ref={image} alt={alt} />
+      <span className={status.startsWith('LIVE') ? 'robot-lab-camera-live' : 'robot-lab-camera-delayed'}>{status}</span>
+    </>
+  );
+}
+
+function SnapshotPreview({ index, indices, stamp, large, alt, onError }: FrameProps) {
   const [sequence, setSequence] = useState(0);
   const [frameState, setFrameState] = useState<'loading' | 'live' | 'delayed'>('loading');
   const lastFrame = useRef(0);

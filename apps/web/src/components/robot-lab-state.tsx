@@ -100,6 +100,7 @@ export function useRobotLab() {
   const [policyViews, setPolicyViews] = useState<{ view: string; index: number }[]>([]);
   const [previewStamp, setPreviewStamp] = useState(0);
   const [cameraError, setCameraError] = useState(false);
+  const displayedFrames = useRef(new Map<number, { capture: number; displayed: number }>());
   const [datasetId, setDatasetId] = useState('');
   const [task, setTask] = useState('');
   const [fps, setFps] = useState<number | null>(null);
@@ -1252,6 +1253,7 @@ export function useRobotLab() {
     cameraError,
     cameraIndex,
     cameraWorkspace,
+    displayedFrames,
     setCameraWorkspace,
     additionalCameraIndices,
     selectedCameraIndices,

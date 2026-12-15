@@ -173,6 +173,7 @@ export type RobotStatus = {
     guided_recording?: boolean;
     multi_camera_recording?: boolean;
     camera_mode_controls?: boolean;
+    timed_preview?: boolean;
   };
   session?: {
     mode: 'idle' | 'calibration' | 'setup' | 'verification' | 'agent' | 'policy' | ControlMode;

@@ -1535,6 +1535,27 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(buses[0].writes, [])
         self.assertFalse(buses[0].opened)
 
+    def test_fast_preview_reuses_connection_and_authenticates_each_request(self):
+        from unittest.mock import Mock
+
+        self.lab.camera.preview_jpeg = Mock(side_effect=[(b"jpeg", 123), (None, 123)])
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)
+        url = "/v1/camera.jpg?index=2&cameras=2,4&preview=fast"
+        try:
+            for after, code in [(0, 200), (123, 204)]:
+                connection.request(
+                    "GET", f"{url}&after={after}", headers={"Authorization": "Bearer " + self.token}
+                )
+                response = connection.getresponse()
+                self.assertEqual(response.status, code)
+                self.assertEqual(response.getheader("X-Capture-Us"), "123")
+                self.assertEqual(response.read(), b"jpeg" if code == 200 else b"")
+                self.assertFalse(response.will_close)
+            connection.request("GET", url)
+            self.assertEqual(connection.getresponse().status, 401)
+        finally:
+            connection.close()
+
     def test_token_required(self):
         self.assertEqual(self.get("/v1/status")[0], 401)
         self.assertEqual(self.get("/v1/status", {"Authorization": "Bearer wrong"})[0], 401)
