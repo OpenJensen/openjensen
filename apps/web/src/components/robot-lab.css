@@ -228,11 +228,14 @@
   place-items: center;
   margin-bottom: 14px;
 }
-.robot-lab-camera img {
+.robot-lab-camera :is(img, canvas) {
   width: 100%;
   height: 100%;
   object-fit: contain;
   display: block;
+}
+.robot-lab-camera canvas {
+  background: #050709;
 }
 .robot-lab-camera-empty {
   color: var(--muted);
@@ -1627,7 +1630,7 @@
   margin: 0;
   background: #111820;
 }
-.robot-lab-camera-workspace .robot-lab-camera img {
+.robot-lab-camera-workspace .robot-lab-camera :is(img, canvas) {
   position: absolute;
   inset: 0;
   object-fit: contain;
@@ -2258,7 +2261,7 @@
   height: 100%;
   background: #050709;
 }
-.robot-lab-big .robot-lab-camera img {
+.robot-lab-big .robot-lab-camera :is(img, canvas) {
   position: absolute;
   inset: 0;
   width: 100%;

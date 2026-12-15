@@ -1170,6 +1170,59 @@ test('failed center capture stays at the interrupted stage and requires an expli
   expect(state.errors).toEqual([]);
 });
 
+test('camera keeps the previous pixels on screen until a new frame finishes decoding', async ({ page }) => {
+  const state = await fixture(page, true);
+  Object.assign(state.status.capabilities, { timed_preview: true });
+  const colors = await page.evaluate(() => {
+    const sample = document.createElement('canvas');
+    sample.width = 8;
+    sample.height = 6;
+    const ctx = sample.getContext('2d')!;
+    return ['red', 'blue'].map((color) => {
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, 8, 6);
+      return sample.toDataURL().split(',')[1];
+    });
+  });
+  await page.route('**/api/v1/robot-lab/camera.jpg?**', (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.get('preview') !== 'fast') return route.fallback();
+    const after = Number(query.get('after'));
+    return route.fulfill({
+      status: after < 2 ? 200 : 204,
+      headers: { 'X-Capture-Us': String(Math.min(after + 1, 2)) },
+      contentType: 'image/png',
+      body: after < 2 ? Buffer.from(colors[after], 'base64') : undefined,
+    });
+  });
+  await page.reload();
+  await openTab(page, 'Teleoperate');
+  // Hold the second decode to expose what the browser can paint in between frames.
+  await page.evaluate(() => {
+    const decode = HTMLImageElement.prototype.decode;
+    let frames = 0;
+    HTMLImageElement.prototype.decode = async function () {
+      await decode.call(this);
+      if (this.src.startsWith('blob:') && ++frames === 2) {
+        document.body.dataset.decoding = 'true';
+        await new Promise<void>((resolve) => window.addEventListener('finish-decode', () => resolve(), { once: true }));
+      }
+    };
+  });
+  await page.getByRole('button', { name: 'Big Picture', exact: true }).click();
+  const view = page.getByRole('img', { name: 'Live view from the selected robot camera' });
+  const displayedPixel = () =>
+    view.evaluate((node) => {
+      const ctx = document.createElement('canvas').getContext('2d')!;
+      ctx.drawImage(node as HTMLImageElement | HTMLCanvasElement, 0, 0);
+      return Array.from(ctx.getImageData(0, 0, 1, 1).data);
+    });
+  await expect(page.locator('body')).toHaveAttribute('data-decoding', 'true');
+  expect(await displayedPixel()).toEqual([255, 0, 0, 255]);
+  await page.evaluate(() => window.dispatchEvent(new Event('finish-decode')));
+  await expect.poll(displayedPixel).toEqual([0, 0, 255, 255]);
+});
+
 test('timed preview waits at the camera before the next 30 fps frame is due', async ({ page }) => {
   await page.clock.install();
   const state = await fixture(page, true);

@@ -19,7 +19,7 @@ export function RobotLabCameraFrame(props: FrameProps) {
 }
 
 function TimedPreview({ index, indices, stamp, frames, alt, onError }: FrameProps) {
-  const image = useRef<HTMLImageElement>(null);
+  const canvas = useRef<HTMLCanvasElement>(null);
   const [status, setStatus] = useState('Loading camera…');
   const url = robotApi.cameraUrl(index, stamp, indices);
   const fail = useRef(onError);
@@ -27,7 +27,9 @@ function TimedPreview({ index, indices, stamp, frames, alt, onError }: FrameProp
     fail.current = onError;
   }, [onError]);
   useEffect(() => {
-    const element = image.current!;
+    const surface = canvas.current!;
+    const context = surface.getContext('2d', { alpha: false });
+    const decoder = new Image();
     const seen = frames.current;
     const controller = new AbortController();
     const { signal } = controller;
@@ -35,8 +37,7 @@ function TimedPreview({ index, indices, stamp, frames, alt, onError }: FrameProp
       count = 0,
       since = performance.now(),
       last = since;
-    let current = '',
-      next: ReturnType<typeof setTimeout>;
+    let next: ReturnType<typeof setTimeout>;
     const watch = setInterval(() => {
       if (performance.now() - last > 350) {
         seen.delete(index);
@@ -54,11 +55,20 @@ function TimedPreview({ index, indices, stamp, frames, alt, onError }: FrameProp
         if (response.status !== 204 && capture > after) {
           const blob = await response.blob();
           if (signal.aborted) throw new Error('Camera response timed out');
-          if (current) URL.revokeObjectURL(current);
-          current = URL.createObjectURL(blob);
-          element.src = current;
-          await element.decode();
-          if (signal.aborted) throw new Error('Camera response timed out');
+          // Keep the displayed pixels intact while WebKit loads the next JPEG.
+          // Resizing a canvas clears it, so resize only for a new capture size.
+          const source = URL.createObjectURL(blob);
+          try {
+            decoder.src = source;
+            await decoder.decode();
+            if (signal.aborted) throw new Error('Camera response timed out');
+            if (!context) throw new Error('Camera display unavailable');
+            if (surface.width !== decoder.naturalWidth) surface.width = decoder.naturalWidth;
+            if (surface.height !== decoder.naturalHeight) surface.height = decoder.naturalHeight;
+            context.drawImage(decoder, 0, 0);
+          } finally {
+            URL.revokeObjectURL(source);
+          }
           after = capture;
           last = performance.now();
           const elapsed = last - since;
@@ -98,12 +108,12 @@ function TimedPreview({ index, indices, stamp, frames, alt, onError }: FrameProp
       clearTimeout(next);
       clearInterval(watch);
       seen.delete(index);
-      if (current) URL.revokeObjectURL(current);
+      decoder.removeAttribute('src');
     };
   }, [url, frames, index]);
   return (
     <>
-      <img ref={image} alt={alt} />
+      <canvas ref={canvas} role="img" aria-label={alt} />
       <span className={status.startsWith('LIVE') ? 'robot-lab-camera-live' : 'robot-lab-camera-delayed'}>{status}</span>
     </>
   );
