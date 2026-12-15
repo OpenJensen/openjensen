@@ -232,6 +232,50 @@ class LatestCameraTests(unittest.TestCase):
                 pool.close()
         self.assertFalse(pool.handles or pool.readers or pool.last_frames)
 
+    def test_live_preview_keeps_delivering_while_second_camera_opens(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        opening, release = threading.Event(), threading.Event()
+        frame = SimpleNamespace(shape=(480, 640, 3))
+
+        def open_device(index, backend):
+            if index == 1:
+                opening.set()
+                release.wait(3)
+            return SimpleNamespace(
+                isOpened=lambda: True,
+                set=lambda *a: True,
+                read=lambda: (True, frame),
+                release=lambda: None,
+            )
+
+        cv = self.fake_cv(None)
+        cv.CAP_PROP_FPS = 7
+        cv.VideoCapture = open_device
+        cv.IMWRITE_JPEG_QUALITY = 1
+        cv.imencode = lambda *args: (True, SimpleNamespace(tobytes=lambda: b"jpeg"))
+        pool = CameraPool()
+        with patch.dict(sys.modules, cv2=cv):
+            requests = ThreadPoolExecutor(2)
+            try:
+                _, stamp = pool.preview_jpeg(0, [0], after=0, shared=False)
+                second = requests.submit(pool.preview_jpeg, 1, [0, 1], after=0, shared=False)
+                self.assertTrue(opening.wait(1))
+                next_frame = requests.submit(
+                    pool.preview_jpeg, 0, [0, 1], after=stamp, shared=False
+                )
+                data, fresh = next_frame.result(timeout=1)
+                self.assertEqual(data, b"jpeg")
+                self.assertGreater(fresh, stamp)
+                release.set()
+                self.assertEqual(second.result(timeout=1)[0], b"jpeg")
+                pool.preview_jpeg(0, [0], after=fresh, shared=False)
+                self.assertEqual(pool.preview_readers, {0})
+            finally:
+                release.set()
+                requests.shutdown(wait=True)
+                pool.close()
+
     def test_fast_preview_encodes_only_new_frames_and_preserves_capture(self):
         pool = CameraPool()
         pool.readers[2] = (Mock(is_alive=lambda: True), threading.Event())

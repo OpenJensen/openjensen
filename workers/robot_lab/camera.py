@@ -284,6 +284,17 @@ class CameraPool:
         # decoded frame; recording can adopt the same reader without reopening.
         keep = set(keep_indices) if keep_indices is not None else {index}
         keep.add(index)
+        # Opening another device can take hundreds of milliseconds. A running
+        # reader needs no configuration change while all preview views are kept.
+        with self.frame_lock:
+            reader = self.readers.get(index)
+            if (
+                reader is not None
+                and reader[0].is_alive()
+                and not reader[1].is_set()
+                and self.preview_readers.issubset(keep)
+            ):
+                return
         with self.configuration_lock:
             with self.frame_lock:
                 unused = self.preview_readers - keep
