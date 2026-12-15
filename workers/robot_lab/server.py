@@ -13,6 +13,7 @@ import math
 import mimetypes
 import os
 import platform
+import re
 import secrets
 import shutil
 import signal
@@ -883,6 +884,7 @@ class RobotLab:
                 "middle_tolerance": hardware,
                 "partial_control": hardware,
                 "timed_preview": True,
+                "arm_steps": hardware,
                 "joint_sliders": hardware,
                 "large_joint_steps": hardware,
                 "recording": hardware
@@ -1962,6 +1964,100 @@ class RobotLab:
                 self.wrist_range = None
                 if self.controller is not None:
                     self.controller.bridge.safe_ranges = {}
+        return self.status()
+
+    def arm_step(self, payload):
+        """Admit one coordinated manual step against the live encoders and displayed views."""
+        generation = payload.get("expected_generation")
+        frames = payload.get("frames")
+        direction = payload.get("direction")
+        if (
+            type(generation) is not int
+            or not isinstance(frames, dict)
+            or not 1 <= len(frames) <= 4
+            or any(
+                not isinstance(key, str)
+                or not re.fullmatch(r"[0-9]{1,2}", key)
+                or int(key) > MAX_CAMERA_INDEX
+                for key in frames
+            )
+        ):
+            raise RequestError("Choose live cameras and a current control session")
+        with self.lock:
+            bus = self.bus
+            if (
+                generation != self.generation
+                or self.mode != "manual"
+                or not self.torque
+                or bus is None
+                or self.controller is None
+                or self.stopping
+                or set(self.calibration) != set(JOINTS)
+                or self.middle_motion is not None
+                or self.rest_motion is not None
+                or self.recording_io
+                or (self.writer and not self.writer.finalized)
+            ):
+                raise RequestError("Wait for full manual control with recording off")
+            with bus.lock:
+                if generation != self.generation or time.monotonic() - self.heartbeat > 2:
+                    raise RequestError("Control session expired")
+                raw = self._read_positions(bus, self.calibration)
+                if self.motor_alarms.get("follower"):
+                    raise RequestError("Check the motor alarm before stepping")
+                if direction in ("open", "close"):
+                    goal = step_target(
+                        "gripper", 5 if direction == "open" else -5, raw, self.calibration
+                    )
+                    if (goal - raw["gripper"]) * (1 if direction == "open" else -1) <= 0:
+                        raise RequestError("Gripper is already at its limit")
+                    goals = {"gripper": normalized("gripper", goal, self.calibration)}
+                elif direction in ("forward", "back", "left", "right", "up", "down"):
+                    measured, goals = payload.get("measured"), payload.get("targets")
+                    axes = set(JOINTS) - {"gripper"}
+                    if any(
+                        not isinstance(values, dict)
+                        or set(values) != axes
+                        or any(
+                            type(v) not in (float, int) or not math.isfinite(v)
+                            for v in values.values()
+                        )
+                        for values in (measured, goals)
+                    ):
+                        raise RequestError("Invalid arm step")
+                    for j in axes:
+                        position = normalized(j, raw[j], self.calibration)
+                        if abs(measured[j] - position) > 0.3 or abs(goals[j] - position) > 3:
+                            raise RequestError(
+                                "Arm moved or step exceeds 3 degrees. Check the pose."
+                            )
+                else:
+                    raise RequestError("Unknown step direction")
+                limits = self._joint_limits()
+                for j, goal in goals.items():
+                    position = normalized(j, raw[j], self.calibration)
+                    if not (
+                        limits[j]["min"] <= position <= limits[j]["max"]
+                        and limits[j]["min"] <= goal <= limits[j]["max"]
+                    ):
+                        raise RequestError("Arm step outside calibrated limits")
+                now = time.monotonic()
+                if now - self.last_jog < 0.4 or any(
+                    not self.camera.fresh_preview(int(key), stamp, self.last_jog)
+                    for key, stamp in frames.items()
+                ):
+                    raise RequestError("Wait for a fresh camera frame after the previous step")
+                if generation != self.generation or self.stopping or now - self.heartbeat > 2:
+                    raise RequestError("Control session expired")
+                sent = self.controller.command(goals)
+                if generation != self.generation:
+                    raise RequestError("Session has stopped")
+                self.commanded_raw.update(sent)
+                self.action.update(
+                    {j: normalized(j, value, self.calibration) for j, value in sent.items()}
+                )
+                self.rest_phase = "idle"
+                self.last_jog = time.monotonic()
         return self.status()
 
     def jog(self, payload):
@@ -3252,6 +3348,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = lab.rest_position(payload, save=True)
             elif path == "/v1/control/rest/return":
                 result = lab.rest_position(payload)
+            elif path == "/v1/control/step":
+                result = lab.arm_step(payload)
             elif path == "/v1/control/jog":
                 result = lab.jog(payload)
             elif path.startswith("/v1/control/wrist-range/") and path.rsplit("/", 1)[-1] in (

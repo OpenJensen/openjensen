@@ -323,6 +323,21 @@ class CameraPool:
             raise RuntimeError("Could not encode camera preview")
         return encoded.tobytes(), stamp
 
+    def fresh_preview(self, index, stamp, after):
+        """Match the displayed frame against this reader's recent capture history."""
+        with self.frame_lock:
+            reader = self.readers.get(index)
+            return bool(
+                reader
+                and reader[0].is_alive()
+                and not reader[1].is_set()
+                and index not in self.reader_errors
+                and type(stamp) is int
+                and stamp > after * 1_000_000
+                and 0 <= time.monotonic() - stamp / 1_000_000 <= 0.35
+                and any(int(t * 1_000_000) == stamp for t in self.capture_times.get(index, ()))
+            )
+
     def capture_timed(self, index=0):
         """Read a fresh frame with explicit host interval, never a cached preview.
 

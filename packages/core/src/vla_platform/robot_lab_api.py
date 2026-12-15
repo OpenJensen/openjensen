@@ -1,6 +1,7 @@
 """Browser-facing Robot Lab API; credentials remain on the operator's server."""
 
 import asyncio
+import math
 import time
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -20,6 +21,7 @@ from pydantic import (
 )
 
 from vla_platform import robot_service_restart
+from vla_platform.agent_control import kinematics
 from vla_platform.robot_lab_bridge import RobotLabError, safe_id, strict_json
 from vla_platform.robot_policy_install import PolicyInstallRequest, install_artifact
 
@@ -269,6 +271,77 @@ async def restart_service(request: Request):
                 "seconds. Check its USB cables and try again.",
             )
         await asyncio.sleep(0.5)
+
+
+class ArmStep(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    direction: Literal["forward", "back", "left", "right", "up", "down", "open", "close"]
+    expected_generation: StrictInt = Field(ge=0)
+    frames: dict[
+        Annotated[str, StringConstraints(pattern=r"^([0-9]|[1-5][0-9]|6[0-3])$")],
+        Annotated[StrictInt, Field(gt=0)],
+    ] = Field(min_length=1, max_length=4)
+
+
+# Standard SO101 base_link axes, independent of how the cameras are mounted.
+STEP_AXES = {
+    "forward": (0, 1),
+    "back": (0, -1),
+    "left": (1, 1),
+    "right": (1, -1),
+    "up": (2, 1),
+    "down": (2, -1),
+}
+
+
+def plan_step(session, direction):
+    try:
+        measured = {j: session["positions"][j] for j in kinematics.JOINTS}
+        limits = {
+            j: (session["joint_limits"][j]["min"], session["joint_limits"][j]["max"])
+            for j in kinematics.JOINTS
+        }
+        target = kinematics.forward(measured)
+        axis, sign = STEP_AXES[direction]
+        target[axis] += sign * 0.005
+        solution = kinematics.solve(target, measured, limits)
+        goals = {
+            j: math.degrees(angle) for j, angle in zip(kinematics.JOINTS, solution, strict=True)
+        }
+        if any(abs(goals[j] - measured[j]) > 3 for j in goals):
+            raise ValueError(
+                "A 5 mm step needs too much joint travel. Choose a different direction."
+            )
+        return {"targets": goals, "measured": measured}
+    except KeyError, TypeError, OverflowError:
+        raise HTTPException(
+            409, "Read all five arm positions and calibrated limits before stepping"
+        ) from None
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from None
+
+
+@router.post("/robot-lab/control/step")
+async def arm_step(step: ArmStep, request: Request):
+    """Plan just one 5 mm base-frame step or change gripper opening by 5 percentage points."""
+    bridge = request.app.state.robot_lab
+    status = await bridge.status()
+    session = status.get("session") or {}
+    if not (
+        status.get("capabilities", {}).get("arm_steps")
+        and session.get("mode") == "manual"
+        and session.get("torque_enabled")
+        and session.get("generation") == step.expected_generation
+    ):
+        raise HTTPException(409, "Start a manual session with an updated robot companion")
+    payload = step.model_dump()
+    if step.direction in STEP_AXES:
+        payload.update(await asyncio.to_thread(plan_step, session, step.direction))
+    try:
+        result = await bridge.request("POST", "control/step", payload=payload)
+        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    except RobotLabError as exc:
+        raise HTTPException(exc.status, str(exc)) from None
 
 
 async def proxy(path: str, request: Request):

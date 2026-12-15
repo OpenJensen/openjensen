@@ -628,6 +628,8 @@ async function fixture(page: Page, calibrated = false, hostPlatform = 'Darwin', 
           state.heartbeatFailures--;
           return route.abort('failed');
         }
+      } else if (action === '/control/step') {
+        return route.fulfill({ json: state.status });
       } else if (action === '/control/jog') {
         const before = structuredClone(state.status);
         if (state.jogDelay) await new Promise((resolve) => setTimeout(resolve, state.jogDelay));
@@ -1165,6 +1167,63 @@ test('failed center capture stays at the interrupted stage and requires an expli
   await expect(page.getByRole('button', { name: 'Save calibration', exact: true })).toBeVisible();
   expect(writes(state, '/calibration/start')).toHaveLength(2);
   expect(writes(state, '/control/start')).toEqual([]);
+  expect(state.errors).toEqual([]);
+});
+
+test('step controls require fresh views, send one action per click and keep Stop accessible', async ({
+  page,
+}, testInfo) => {
+  const state = await fixture(page, true);
+  Object.assign(state.status.capabilities, { timed_preview: true, arm_steps: true, multi_camera_recording: true });
+  state.cameras.push({ index: 4, name: 'Wrist USB', width: 640, height: 480 });
+  let sequence = 100;
+  let frozen = false;
+  await page.route('**/api/v1/robot-lab/camera.jpg?**', (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    if (query.get('preview') !== 'fast') return route.fallback();
+    const delayed = frozen && query.get('index') === '4';
+    return route.fulfill({
+      status: delayed ? 204 : 200,
+      headers: { 'X-Capture-Us': delayed ? query.get('after')! : String(++sequence) },
+      contentType: 'image/png',
+      body: delayed ? undefined : pixel,
+    });
+  });
+  await page.reload();
+  await startManual(page);
+  await page.getByRole('button', { name: 'Step controls', exact: true }).click();
+  const forward = page.getByRole('button', { name: 'Forward', exact: true });
+  const unlock = page.getByRole('checkbox', { name: /Enable steps/ });
+  await expect(forward).toBeDisabled();
+  await expect(unlock).toBeDisabled();
+  await page.getByRole('switch', { name: /Wrist USB/ }).click();
+  await page.getByRole('button', { name: 'Large camera view', exact: true }).click();
+  await expect(page.locator('.robot-lab-camera-live')).toHaveCount(2);
+  await unlock.check();
+  await expect(forward).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Stop arm and disable torque' })).toBeInViewport();
+  await page.screenshot({ path: testInfo.outputPath('arm-pad.png') });
+  await forward.dblclick();
+  await expect.poll(() => writes(state, '/control/step').length).toBe(1);
+  expect(writes(state, '/control/step')[0].body).toEqual({
+    direction: 'forward',
+    expected_generation: 1,
+    frames: { 0: expect.any(Number), 4: expect.any(Number) },
+  });
+  await page.getByRole('button', { name: 'Open gripper', exact: true }).click();
+  await expect.poll(() => writes(state, '/control/step').length).toBe(2);
+  expect(writes(state, '/control/step')[1].body.direction).toBe('open');
+  frozen = true;
+  await expect(page.getByText('Feed delayed', { exact: true })).toBeVisible();
+  await expect(unlock).not.toBeChecked();
+  await expect(forward).toBeDisabled();
+  frozen = false;
+  await expect(unlock).toBeEnabled();
+  await expect(forward).toBeDisabled();
+  await page.getByRole('button', { name: 'Stop arm and disable torque' }).click();
+  await expect.poll(() => writes(state, '/stop').length).toBe(1);
+  expect(writes(state, '/control/jog')).toHaveLength(0);
+  expect(writes(state, '/control/step')).toHaveLength(2);
   expect(state.errors).toEqual([]);
 });
 

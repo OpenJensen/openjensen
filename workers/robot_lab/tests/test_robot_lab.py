@@ -143,6 +143,68 @@ class SafetyTests(unittest.TestCase):
             }
         )
 
+    def step_request(self, direction="open"):
+        from camera import CameraPool
+        from unittest.mock import Mock
+
+        self.lab.camera = CameraPool()
+        pool = self.lab.camera
+        now = time.monotonic()
+        pool.readers[2] = (Mock(is_alive=lambda: True), threading.Event())
+        pool.frame_times[2] = now
+        pool.capture_times[2] = [now]
+        return {
+            "direction": direction,
+            "expected_generation": self.lab.generation,
+            "frames": {"2": int(now * 1_000_000)},
+        }
+
+    def test_arm_step_gripper_is_bounded_and_never_replays_a_frame(self):
+        self.start()
+        bus = self.buses[-1]
+        payload = self.step_request()
+        start = bus.raw.copy()
+        self.lab.arm_step(payload)
+        self.assertEqual(bus.raw["gripper"], start["gripper"] + 195)
+        before = list(bus.writes)
+        with self.assertRaises(RequestError):
+            self.lab.arm_step(payload)
+        self.lab.last_jog -= 0.41
+        payload["frames"]["2"] -= 1
+        with self.assertRaises(RequestError):
+            self.lab.arm_step(payload)
+        self.assertEqual(bus.writes, before)
+        self.lab.arm_step(self.step_request("close"))
+        self.assertEqual(bus.raw["gripper"], start["gripper"])
+
+    def test_arm_step_checks_pose_limits_generation_and_live_views_before_any_write(self):
+        self.start()
+        bus = self.buses[-1]
+        payload = self.step_request("up")
+        measured = {j: self.lab.positions[j] for j in JOINTS if j != "gripper"}
+        goals = {**measured, "elbow_flex": measured["elbow_flex"] - 1}
+        payload.update(measured=measured, targets=goals)
+        before = list(bus.writes)
+        for change in [
+            {"expected_generation": -1},
+            {"frames": {}},
+            {"frames": {"2": 1}},
+            {"frames": {**payload["frames"], "3": 1}},
+            {"targets": {**goals, "elbow_flex": 12}},
+            {"measured": {**measured, "wrist_flex": 3}},
+            {"direction": "unknown"},
+        ]:
+            with self.assertRaises(RequestError):
+                self.lab.arm_step({**payload, **change})
+        self.lab.heartbeat -= 3
+        with self.assertRaises(RequestError):
+            self.lab.arm_step(payload)
+        self.assertEqual(bus.writes, before)
+        self.lab.heartbeat = time.monotonic()
+        self.lab.arm_step(payload)
+        self.assertLess(bus.raw["elbow_flex"], 2047)
+        self.assertEqual(bus.raw["gripper"], 2047)
+
     def test_human_control_accepts_small_endpoint_jitter_without_expanding_goals(self):
         self.start()
         bus = self.buses[-1]

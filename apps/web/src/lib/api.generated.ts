@@ -2693,6 +2693,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/robot-lab/control/step": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Arm Step
+         * @description Plan just one 5 mm base-frame step or change gripper opening by 5 percentage points.
+         */
+        post: operations["arm_step_api_v1_robot_lab_control_step_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/robot-lab/control/stop": {
         parameters: {
             query?: never;
@@ -3883,6 +3903,20 @@ export interface components {
             delta_rad: number;
             /** Joint */
             joint: string;
+        };
+        /** ArmStep */
+        ArmStep: {
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "forward" | "back" | "left" | "right" | "up" | "down" | "open" | "close";
+            /** Expected Generation */
+            expected_generation: number;
+            /** Frames */
+            frames: {
+                [key: string]: number;
+            };
         };
         /** Assessment */
         Assessment: {
@@ -12880,6 +12914,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    arm_step_api_v1_robot_lab_control_step_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArmStep"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

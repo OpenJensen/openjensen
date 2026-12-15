@@ -8,6 +8,7 @@ export const robotJoints = [
   { name: 'wrist_roll', id: 5, label: 'Wrist roll', unit: 'degrees' },
   { name: 'gripper', id: 6, label: 'Gripper', unit: 'percent' },
 ] as const;
+export type ArmDirection = 'forward' | 'back' | 'left' | 'right' | 'up' | 'down' | 'open' | 'close';
 export type RobotJoint = (typeof robotJoints)[number]['name'];
 export type RobotRole = 'follower' | 'leader';
 export type ControlMode = 'manual' | 'leader' | 'handguide';
@@ -174,6 +175,7 @@ export type RobotStatus = {
     multi_camera_recording?: boolean;
     camera_mode_controls?: boolean;
     timed_preview?: boolean;
+    arm_steps?: boolean;
   };
   session?: {
     mode: 'idle' | 'calibration' | 'setup' | 'verification' | 'agent' | 'policy' | ControlMode;
@@ -548,6 +550,8 @@ export const robotApi = {
       expectedGeneration === undefined ? {} : { expected_generation: expectedGeneration },
       { timeoutMs: 2_000 },
     ),
+  stepArm: (direction: ArmDirection, expected_generation: number, frames: Record<number, number>) =>
+    request<RobotStatus>('/control/step', { direction, expected_generation, frames }, { timeoutMs: 4000 }),
   jog: (joint: RobotJoint, delta: number) =>
     request<RobotStatus>('/control/jog', { joint, delta }, { timeoutMs: 4_000 }),
   targetJoint: (joint: RobotJoint, target: number) =>

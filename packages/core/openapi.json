@@ -367,6 +367,49 @@
         "title": "Arguments",
         "type": "object"
       },
+      "ArmStep": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "enum": [
+              "forward",
+              "back",
+              "left",
+              "right",
+              "up",
+              "down",
+              "open",
+              "close"
+            ],
+            "title": "Direction",
+            "type": "string"
+          },
+          "expected_generation": {
+            "minimum": 0.0,
+            "title": "Expected Generation",
+            "type": "integer"
+          },
+          "frames": {
+            "maxProperties": 4,
+            "minProperties": 1,
+            "patternProperties": {
+              "^([0-9]|[1-5][0-9]|6[0-3])$": {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              }
+            },
+            "title": "Frames",
+            "type": "object"
+          }
+        },
+        "required": [
+          "direction",
+          "expected_generation",
+          "frames"
+        ],
+        "title": "ArmStep",
+        "type": "object"
+      },
       "Assessment": {
         "additionalProperties": false,
         "properties": {
@@ -17633,6 +17676,46 @@
           }
         },
         "summary": "Robot Lab Post Control Start",
+        "tags": [
+          "Robot Lab"
+        ]
+      }
+    },
+    "/api/v1/robot-lab/control/step": {
+      "post": {
+        "description": "Plan just one 5 mm base-frame step or change gripper opening by 5 percentage points.",
+        "operationId": "arm_step_api_v1_robot_lab_control_step_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArmStep"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Arm Step",
         "tags": [
           "Robot Lab"
         ]

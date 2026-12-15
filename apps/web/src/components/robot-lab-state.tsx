@@ -8,6 +8,7 @@ import { useWorkspace } from '@/components/workspace-context';
 import {
   robotApi,
   robotJoints,
+  type ArmDirection,
   type ControlMode,
   type RobotJoint,
   type RobotDevice,
@@ -892,11 +893,26 @@ export function useRobotLab() {
       return false;
     }
   }
+  async function stepArm(direction: ArmDirection, frames: Record<number, number>) {
+    const generation = session?.generation;
+    if (
+      generation === undefined ||
+      !ownedRef.current ||
+      !session?.torque_enabled ||
+      recording?.active ||
+      partialControl ||
+      !preview ||
+      cameraError ||
+      document.hidden
+    )
+      return;
+    return commandJoint(() => robotApi.stepArm(direction, generation, frames));
+  }
   async function jog(joint: RobotJoint, delta: number) {
-    return commandJoint(() => robotApi.jog(joint, delta));
+    await commandJoint(() => robotApi.jog(joint, delta));
   }
   async function targetJoint(joint: RobotJoint, target: number) {
-    return commandJoint(() => robotApi.targetJoint(joint, target));
+    await commandJoint(() => robotApi.targetJoint(joint, target));
   }
   async function commandJoint(action: () => Promise<RobotStatus>) {
     if (!canAct || !ownsSession || session?.mode !== 'manual' || centering || jogInFlight.current) return;
@@ -910,6 +926,7 @@ export function useRobotLab() {
       if (!mounted.current || token !== epoch.current) return;
       client.setQueryData(statusKey, next);
       setError(null);
+      return true;
     } catch (failure) {
       if (mounted.current && token === epoch.current) {
         setError(readable(failure));
@@ -1286,6 +1303,7 @@ export function useRobotLab() {
     imported,
     isolated,
     jog,
+    stepArm,
     jogging,
     jointGuide,
     jointStep,

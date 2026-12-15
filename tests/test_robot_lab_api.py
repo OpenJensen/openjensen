@@ -191,6 +191,65 @@ def test_preview_forwards_only_capture_time_and_no_duplicate_frame(tmp_path):
     asyncio.run(companion.close())
 
 
+@pytest.mark.parametrize(
+    "direction,axis,sign",
+    [
+        ("forward", 0, 1),
+        ("back", 0, -1),
+        ("left", 1, 1),
+        ("right", 1, -1),
+        ("up", 2, 1),
+        ("down", 2, -1),
+    ],
+)
+def test_arm_step_plans_one_base_frame_move_from_current_encoders(tmp_path, direction, axis, sign):
+    from vla_platform.agent_control import kinematics
+
+    connection(tmp_path)
+    measured = dict.fromkeys(kinematics.JOINTS, 0.0)
+    session = {
+        "mode": "manual",
+        "torque_enabled": True,
+        "generation": 3,
+        "positions": measured,
+        "joint_limits": dict.fromkeys(measured, {"min": -90, "max": 90}),
+    }
+    writes = []
+
+    def handler(request):
+        if request.method == "GET":
+            assert request.url.path == "/v1/status"
+            return httpx.Response(
+                200, json={"session": session, "capabilities": {"arm_steps": True}}
+            )
+        assert request.url.path == "/v1/control/step"
+        writes.append(json.loads(request.content))
+        return httpx.Response(200, json={"session": session})
+
+    companion = bridge(tmp_path, handler)
+    payload = {"direction": direction, "expected_generation": 3, "frames": {"2": 123}}
+    with browser(tmp_path, companion) as client:
+        path = "/api/v1/robot-lab/control/step"
+        for bad in [
+            {"direction": "repeat"},
+            {"frames": {}},
+            {"targets": measured},
+            {"expected_generation": True},
+        ]:
+            assert client.post(path, json={**payload, **bad}).status_code == 422
+        assert client.post(path, json={**payload, "expected_generation": 2}).status_code == 409
+        assert not writes
+        assert client.post(path, json=payload).status_code == 200
+        assert len(writes) == 1 and writes[0]["measured"] == measured
+        goal = kinematics.forward(measured)
+        goal[axis] += 0.005 * sign
+        assert kinematics.forward(writes[0]["targets"]) == pytest.approx(goal, abs=0.0005)
+        session["joint_limits"]["shoulder_pan"] = {"min": 20, "max": 21}
+        assert client.post(path, json=payload).status_code == 409
+        assert len(writes) == 1
+    asyncio.run(companion.close())
+
+
 def fixture_files():
     root = Path(__file__).parent / "fixtures" / "lerobot_v3_preview"
     return {
