@@ -8,7 +8,8 @@ import { useWorkspace } from '@/components/workspace-context';
 import {
   robotApi,
   robotJoints,
-  type ArmDirection,
+  BlockedArmPlan,
+  type ArmMove,
   type ControlMode,
   type RobotJoint,
   type RobotDevice,
@@ -893,7 +894,7 @@ export function useRobotLab() {
       return false;
     }
   }
-  async function stepArm(direction: ArmDirection, frames: Record<number, number>) {
+  async function stepArm(move: ArmMove, frames: Record<number, number>) {
     const generation = session?.generation;
     if (
       generation === undefined ||
@@ -906,7 +907,7 @@ export function useRobotLab() {
       document.hidden
     )
       return;
-    return commandJoint(() => robotApi.stepArm(direction, generation, frames));
+    return commandJoint(() => robotApi.stepArm(move, generation, frames));
   }
   async function jog(joint: RobotJoint, delta: number) {
     await commandJoint(() => robotApi.jog(joint, delta));
@@ -929,6 +930,10 @@ export function useRobotLab() {
       return true;
     } catch (failure) {
       if (mounted.current && token === epoch.current) {
+        if (failure instanceof BlockedArmPlan) {
+          void client.invalidateQueries({ queryKey: statusKey });
+          return { blocked: failure.message };
+        }
         setError(readable(failure));
         void client.invalidateQueries({ queryKey: statusKey });
       }

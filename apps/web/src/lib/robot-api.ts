@@ -9,6 +9,12 @@ export const robotJoints = [
   { name: 'gripper', id: 6, label: 'Gripper', unit: 'percent' },
 ] as const;
 export type ArmDirection = 'forward' | 'back' | 'left' | 'right' | 'up' | 'down' | 'open' | 'close';
+export type TipAxis = 'x' | 'y' | 'z';
+export type ArmMove =
+  | { direction: ArmDirection }
+  | { direction: 'tip'; tip_mm: Partial<Record<TipAxis, number>> }
+  | { direction: 'grip'; opening_pct: number };
+export class BlockedArmPlan extends ApiError {}
 export type RobotJoint = (typeof robotJoints)[number]['name'];
 export type RobotRole = 'follower' | 'leader';
 export type ControlMode = 'manual' | 'leader' | 'handguide';
@@ -176,6 +182,7 @@ export type RobotStatus = {
     camera_mode_controls?: boolean;
     timed_preview?: boolean;
     arm_steps?: boolean;
+    arm_targets?: boolean;
   };
   session?: {
     mode: 'idle' | 'calibration' | 'setup' | 'verification' | 'agent' | 'policy' | ControlMode;
@@ -184,6 +191,7 @@ export type RobotStatus = {
     port: string | null;
     role: RobotRole | null;
     positions: JointValues;
+    tip_mm?: Record<TipAxis | 'down', number>;
     active_joints?: RobotJoint[];
     targets?: JointValues;
     slider_targets?: JointValues;
@@ -396,6 +404,8 @@ async function request<T>(
       } catch {
         /* Preserve the response status. */
       }
+      if (path === '/control/step' && response.status === 409 && response.headers.get('X-Arm-Plan') === 'blocked')
+        throw new BlockedArmPlan(message, response.status);
       throw new ApiError(message, response.status);
     }
     return (await response.json()) as T;
@@ -550,8 +560,8 @@ export const robotApi = {
       expectedGeneration === undefined ? {} : { expected_generation: expectedGeneration },
       { timeoutMs: 2_000 },
     ),
-  stepArm: (direction: ArmDirection, expected_generation: number, frames: Record<number, number>) =>
-    request<RobotStatus>('/control/step', { direction, expected_generation, frames }, { timeoutMs: 4000 }),
+  stepArm: (move: ArmMove, expected_generation: number, frames: Record<number, number>) =>
+    request<RobotStatus>('/control/step', { ...move, expected_generation, frames }, { timeoutMs: 4000 }),
   jog: (joint: RobotJoint, delta: number) =>
     request<RobotStatus>('/control/jog', { joint, delta }, { timeoutMs: 4_000 }),
   targetJoint: (joint: RobotJoint, target: number) =>

@@ -1,7 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import type { ArmDirection } from '@/lib/robot-api';
+import type { ArmDirection, ArmMove } from '@/lib/robot-api';
+import { ArmTargets } from './robot-lab-arm-targets';
 import type { RobotLabState } from './robot-lab-state';
 
 const labels = {
@@ -42,6 +43,12 @@ export function ArmStepPad({ lab }: { lab: RobotLabState }) {
     stepArm,
   } = lab;
   const big = lab.cameraWorkspace === 'big';
+  const tip = session?.tip_mm;
+  const grip = session?.positions.gripper;
+  const limits = session?.joint_limits?.gripper;
+  const supportsTargets = big && !!state?.capabilities?.arm_targets;
+  const canTarget = supportsTargets && tip && limits && typeof grip === 'number';
+  const [targets, setTargets] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [fresh, setFresh] = useState(false);
   const [last, setLast] = useState('');
@@ -81,28 +88,39 @@ export function ArmStepPad({ lab }: { lab: RobotLabState }) {
   }
   const unavailable = lockReason();
   const locked = !!unavailable || !enabled || jogging;
-  async function move(direction: ArmDirection) {
+  async function move(request: ArmMove) {
     const frames = frameStamps(lab, after.current);
     if (locked || !frames || pending.current || performance.now() - after.current <= 450) return;
     pending.current = true;
-    setLast('Sending ' + labels[direction] + '…');
-    const accepted = await stepArm(direction, frames);
+    const { direction } = request;
+    const name =
+      direction === 'tip' ? 'Tip move' : direction === 'grip' ? 'Grip ' + request.opening_pct + '%' : labels[direction];
+    setLast('Sending ' + name + '…');
+    const accepted = await stepArm(request, frames);
     if (!accepted) setEnabled(false);
-    setLast(accepted ? labels[direction] + ' sent · Check the video' : 'Step unconfirmed · Check the arm');
+    setLast(
+      accepted === true
+        ? name + ' sent · Check the video'
+        : accepted
+          ? accepted.blocked
+          : 'Step unconfirmed · Check the arm',
+    );
     after.current = performance.now();
     setFresh(false);
     pending.current = false;
   }
   function button(direction: ArmDirection) {
+    const blocked =
+      direction === 'open' || direction === 'close'
+        ? limits && typeof grip === 'number' && (direction === 'open' ? grip >= limits.max : grip <= limits.min)
+        : tip && (tip.z < 0 || (direction === 'down' && !tip.down));
     return (
       <button
         type="button"
         className={'step-' + direction}
-        disabled={locked}
-        onKeyDown={(event) => {
-          if (event.repeat) event.preventDefault();
-        }}
-        onClick={() => void move(direction)}
+        disabled={locked || !!blocked}
+        data-limit={!!blocked}
+        onClick={() => void move({ direction })}
       >
         <span aria-hidden="true">{arrows[direction]}</span>
         {labels[direction]}
@@ -110,8 +128,53 @@ export function ArmStepPad({ lab }: { lab: RobotLabState }) {
     );
   }
   return (
-    <section className="robot-lab-step-pad" data-session={active} aria-label="Arm step controls">
-      {big ? (
+    <section
+      className="robot-lab-step-pad"
+      data-session={active}
+      aria-label="Arm step controls"
+      onKeyDown={(event) => {
+        if (event.repeat && event.target instanceof HTMLButtonElement) event.preventDefault();
+      }}
+    >
+      {supportsTargets && (
+        <div className="target-toolbar">
+          <div role="group" aria-label="Arm input">
+            <button
+              type="button"
+              aria-pressed={!targets}
+              onClick={() => {
+                setLast('');
+                setTargets(false);
+              }}
+            >
+              Steps
+            </button>
+            <button
+              type="button"
+              aria-pressed={targets}
+              disabled={!canTarget}
+              onClick={() => {
+                setLast('');
+                setTargets(true);
+              }}
+            >
+              Targets
+            </button>
+          </div>
+          {canTarget && (
+            <>
+              {!targets && <small>Step 5 mm · Grip 5%</small>}
+              <span>
+                Est. X {tip.x.toFixed(1)} · Y {tip.y.toFixed(1)} · Z {tip.z.toFixed(1)} mm
+              </span>
+              <strong>Grip {grip.toFixed(1)}% open</strong>
+            </>
+          )}
+        </div>
+      )}
+      {canTarget && targets ? (
+        <ArmTargets key={String(enabled)} tip={tip} grip={grip} limits={limits} locked={locked} send={move} />
+      ) : big ? (
         <div className="big-actions">
           {button('forward')}
           {button('back')}
@@ -156,12 +219,21 @@ export function ArmStepPad({ lab }: { lab: RobotLabState }) {
           </div>
         </>
       )}
-      {big && (
+      {big && !canTarget && (
         <span className="big-units">
           5 mm from base · Grip step 5%
           {typeof session?.positions.gripper === 'number'
             ? ' · ' + Math.round(session.positions.gripper) + '% open'
             : ''}
+        </span>
+      )}
+      {tip && !targets && (tip.z < 0 || tip.down < 5) && (
+        <span className="step-limit">
+          {tip.z < 0
+            ? 'Below base estimate · Check pose and calibration'
+            : tip.down
+              ? 'Down limited to ' + tip.down.toFixed(1) + ' mm'
+              : 'Down limit · Use Up or adjust grip'}
         </span>
       )}
       {active && (
@@ -175,11 +247,13 @@ export function ArmStepPad({ lab }: { lab: RobotLabState }) {
               setEnabled(event.target.checked);
             }}
           />
-          <span>Enable steps · Standard SO101, calibrated at midpoint, path clear.</span>
+          <span>Enable steps · SO101, midpoint calibrated, path clear.</span>
         </label>
       )}
       <p className="step-status" role="status">
-        {(!fresh && last && enabled ? last : unavailable) || last || (enabled ? 'Ready for one step' : 'Steps locked')}
+        {(!fresh && last && enabled ? last : unavailable) ||
+          last ||
+          (enabled ? (targets ? 'Type a target or drag a slider' : 'Ready for one step') : 'Steps locked')}
       </p>
       {!big && (
         <p className="robot-lab-subtle">

@@ -1305,6 +1305,117 @@ test('Big Picture keeps only selected cameras and single-step controls without s
   expect(state.errors).toEqual([]);
 });
 
+async function atBase(page: Page) {
+  const state = await fixture(page, true);
+  Object.assign(state.status.capabilities, {
+    timed_preview: true,
+    arm_steps: true,
+    arm_targets: true,
+    multi_camera_recording: true,
+  });
+  state.status.session.tip_mm = { x: 283, y: 40, z: 3.8, down: 0 };
+  state.cameras.push({ index: 4, name: 'Wrist USB', width: 640, height: 480 });
+  let sequence = 100;
+  await page.route('**/api/v1/robot-lab/camera.jpg?**', (route) =>
+    route.fulfill({ headers: { 'X-Capture-Us': String(++sequence) }, contentType: 'image/png', body: pixel }),
+  );
+  await page.reload();
+  await startManual(page);
+  state.status.session.positions.gripper = 18;
+  await page.getByRole('switch', { name: /Wrist USB/ }).click();
+  await page.getByRole('button', { name: 'Big Picture', exact: true }).click();
+  const view = page.getByRole('dialog', { name: 'Big Picture' });
+  const unlock = view.getByRole('checkbox', { name: /Enable steps/ });
+  await unlock.check();
+  return { state, view, unlock };
+}
+
+test('Big Picture at the base keeps grip and Up available after a refused plan but locks on uncertain motion', async ({
+  page,
+}) => {
+  const { state, view, unlock } = await atBase(page);
+  const up = view.getByRole('button', { name: 'Up', exact: true });
+  await expect(view.getByRole('button', { name: 'Down', exact: true })).toBeDisabled();
+  await expect(view.getByText(/Down limit/).first()).toBeVisible();
+  await expect(up).toBeEnabled();
+  await page.route(
+    '**/robot-lab/control/step',
+    (route) =>
+      route.fulfill({ status: 409, headers: { 'X-Arm-Plan': 'blocked' }, json: { detail: 'Choose a nearer point.' } }),
+    { times: 1 },
+  );
+  await up.click();
+  await expect(view.getByText(/Choose a nearer point/)).toBeVisible();
+  await expect(unlock).toBeChecked();
+  await view.getByRole('button', { name: 'Close gripper' }).click();
+  await expect.poll(() => writes(state, '/control/step').length).toBe(1);
+  expect(writes(state, '/control/step')[0].body.direction).toBe('close');
+  await page.route(
+    '**/robot-lab/control/step',
+    (route) => route.fulfill({ status: 409, json: { detail: 'Control session expired' } }),
+    { times: 1 },
+  );
+  await up.click();
+  await expect(unlock).not.toBeChecked();
+  await expect(up).toBeDisabled();
+  await view.getByRole('button', { name: 'Stop arm and disable torque' }).click();
+});
+
+test('Big Picture targets stage numbers and long sliders until an explicit guarded move', async ({
+  page,
+}, testInfo) => {
+  const { state, view, unlock } = await atBase(page);
+  await view.getByRole('button', { name: 'Targets', exact: true }).click();
+  const stop = view.getByRole('button', { name: 'Stop arm and disable torque' });
+  const move = view.getByRole('button', { name: 'Move tip', exact: true });
+  const grip = view.getByRole('button', { name: 'Set grip', exact: true });
+  await expect(view.getByRole('slider')).toHaveCount(4);
+  await expect(move).toBeDisabled();
+  const z = view.getByRole('spinbutton', { name: 'Z target in mm' });
+  await z.fill('-10');
+  await expect(move).toBeDisabled();
+  await z.fill('12');
+  await view.getByRole('spinbutton', { name: 'X target in mm' }).fill('285');
+  const opening = view.getByRole('slider', { name: 'Gripper opening' });
+  await opening.fill('8');
+  await expect(view.getByRole('spinbutton', { name: 'Grip target in percent' })).toHaveValue('8');
+  for (const el of [stop, move, grip, opening, unlock]) await expect(el).toBeInViewport({ ratio: 0.98 });
+  await page.screenshot({ path: testInfo.outputPath('targets.png') });
+  expect(writes(state, '/control/step')).toHaveLength(0);
+  await move.dblclick();
+  await expect.poll(() => writes(state, '/control/step').length).toBe(1);
+  const guard = { expected_generation: 1, frames: { 0: expect.any(Number), 4: expect.any(Number) } };
+  expect(writes(state, '/control/step')[0].body).toEqual({ ...guard, direction: 'tip', tip_mm: { x: 285, z: 12 } });
+  await grip.click();
+  await expect.poll(() => writes(state, '/control/step').length).toBe(2);
+  expect(writes(state, '/control/step')[1].body).toEqual({ ...guard, direction: 'grip', opening_pct: 8 });
+  await expect(opening).toBeEnabled();
+  await expect(grip).toBeDisabled();
+  const percent = view.getByRole('spinbutton', { name: 'Grip target in percent' });
+  await percent.fill('101');
+  await expect(grip).toBeDisabled();
+  await percent.fill('0');
+  await expect(view.getByText('Calibrated end · 0.3% open')).toBeVisible();
+  await grip.click();
+  await expect.poll(() => writes(state, '/control/step').length).toBe(3);
+  expect(writes(state, '/control/step')[2].body).toEqual({ ...guard, direction: 'grip', opening_pct: 0.3 });
+  await unlock.uncheck();
+  await expect(grip).toBeDisabled();
+  await unlock.check();
+  await expect(move).toBeDisabled();
+  await expect(grip).toBeDisabled();
+  await page.setViewportSize({ width: 844, height: 390 });
+  for (const el of [stop, move, grip, opening, unlock]) await expect(el).toBeInViewport({ ratio: 0.98 });
+  for (const box of await view.locator('.robot-lab-camera').all()) {
+    const frame = await box.boundingBox();
+    expect(frame?.height).toBeGreaterThan(90);
+    expect(frame?.width).toBeGreaterThan(360);
+  }
+  await stop.click();
+  expect(writes(state, '/control/jog')).toHaveLength(0);
+  expect(state.errors).toEqual([]);
+});
+
 test('step controls require fresh views, send one action per click and keep Stop accessible', async ({
   page,
 }, testInfo) => {
