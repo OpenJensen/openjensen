@@ -118,6 +118,14 @@ def bounds_for(limits):
     return result
 
 
+def above_base_path(current, goal):
+    """Check a straight joint-space segment, including both ends, in radians."""
+    return all(
+        forward_radians([a + (b - a) * k / 32 for a, b in zip(current, goal, strict=True)])[2] >= 0
+        for k in range(33)
+    )
+
+
 def solve(target, measured, limits):
     if len(target) != 3 or any(type(v) not in {int, float} or not math.isfinite(v) for v in target):
         raise ValueError("A gripper target needs three finite coordinates in metres")
@@ -145,13 +153,7 @@ def solve(target, measured, limits):
             error = difference(target, position)
             if norm(error) <= 0.0005:
                 # Reject a joint-space route that would cross the model's base plane.
-                if all(
-                    forward_radians(
-                        [a + (b - a) * k / 32 for a, b in zip(current, q, strict=True)]
-                    )[2]
-                    >= 0
-                    for k in range(33)
-                ):
+                if above_base_path(current, q):
                     solutions.append(q)
                 break
             matrix = [

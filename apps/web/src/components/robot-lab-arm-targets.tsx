@@ -1,11 +1,10 @@
 'use client';
 
 import { useState } from 'react';
-import type { ArmMove, TipAxis } from '@/lib/robot-api';
+import type { ArmMove, ArmTip, TipAxis } from '@/lib/robot-api';
 
 const axes = { x: 'X · Forward', y: 'Y · Left', z: 'Z · Height' };
 const axisKeys = Object.keys(axes) as TipAxis[];
-type Tip = Record<TipAxis | 'down', number>;
 type GripLimits = { min: number; max: number };
 
 export function ArmTargets({
@@ -15,7 +14,7 @@ export function ArmTargets({
   locked,
   send,
 }: {
-  tip: Tip;
+  tip: ArmTip;
   grip: number;
   limits: GripLimits;
   locked: boolean;
@@ -29,23 +28,30 @@ export function ArmTargets({
   const opening = Number(draft.grip);
   const validGrip = draft.grip !== '' && Number.isFinite(opening) && opening >= 0 && opening <= 100;
   const safeGrip = Math.min(high, Math.max(low, opening));
-  let validTip = true;
+  const minZ = tip.min_z ?? 3.5;
+  const held = tip.held ?? tip;
+  const height = Math.min(tip.z, held.z);
+  const liftOnly = height < minZ;
+  const resetXY = liftOnly && (draft.x !== undefined || draft.y !== undefined);
+  let validTip = !resetXY;
   let distance = 0;
   for (const key of axisKeys) {
     const value = draft[key];
     if (value === undefined) continue;
     const mm = Number(value);
-    if (value === '' || !Number.isFinite(mm) || mm > 600 || mm < (key === 'z' ? 3.5 : -600)) validTip = false;
+    if (value === '' || !Number.isFinite(mm) || mm > 600 || mm < (key === 'z' ? minZ : -600)) validTip = false;
     target[key] = mm;
-    distance = Math.hypot(distance, mm - tip[key]);
+    distance = Math.hypot(distance, mm - held[key]);
   }
   function field(axis: TipAxis | 'grip') {
     const jaw = axis === 'grip';
     const current = jaw ? grip : tip[axis];
+    const goal = jaw ? grip : held[axis];
     const label = jaw ? 'Grip' : axis.toUpperCase();
-    const min = jaw ? low : Math.max(axis === 'z' ? 3.5 : -600, Math.round(current) - 20);
-    const max = jaw ? high : Math.min(600, Math.round(current) + 20);
-    const value = draft[axis] ?? current.toFixed(1);
+    const min = jaw ? low : Math.max(axis === 'z' ? minZ : -600, Math.round(goal) - 20);
+    const max = jaw ? high : Math.max(min, Math.min(600, Math.round(goal) + 20));
+    const disabled = locked || (!jaw && (height < 0 || (liftOnly && axis !== 'z')));
+    const value = draft[axis] ?? goal.toFixed(1);
     function edit(next: string) {
       setDraft((values) => ({ ...values, [axis]: next }));
     }
@@ -64,21 +70,21 @@ export function ArmTargets({
           min={min}
           max={max}
           step="0.1"
-          value={Math.min(max, Math.max(min, value === '' ? current : Number(value)))}
-          disabled={locked || (tip.z < 0 && !jaw)}
+          value={Math.min(max, Math.max(min, value === '' ? goal : Number(value)))}
+          disabled={disabled || max <= min}
           onChange={(e) => edit(e.target.value)}
         />
         <input
           id={'arm-' + axis}
           type="number"
           aria-label={label + ' target in ' + (jaw ? 'percent' : 'mm')}
-          min={jaw ? 0 : axis === 'z' ? (draft.z === undefined ? 0 : 3.5) : -600}
+          min={jaw ? 0 : axis === 'z' ? (draft.z === undefined ? 0 : minZ) : -600}
           max={jaw ? 100 : 600}
           step="any"
           value={value}
           onFocus={(e) => e.currentTarget.select()}
           onChange={(e) => edit(e.target.value)}
-          disabled={locked || (tip.z < 0 && !jaw)}
+          disabled={disabled}
         />
       </div>
     );
@@ -107,7 +113,7 @@ export function ArmTargets({
         <button
           type="button"
           className="target-tip"
-          disabled={locked || tip.z < 0 || !validTip || distance < 1}
+          disabled={locked || height < 0 || !validTip || distance < 1}
           onClick={() => send({ direction: 'tip', tip_mm: target })}
         >
           Move tip
@@ -125,13 +131,15 @@ export function ArmTargets({
         </button>
       </div>
       <small className="target-hint">
-        {tip.z < 0
-          ? 'Below base estimate. Check pose and calibration.'
-          : !validTip
-            ? 'Enter X/Y from −600 to 600 mm and Z from 3.5 to 600 mm.'
-            : distance >= 1
-              ? `Target ${distance.toFixed(1)} mm away · Move tip advances up to 20 mm or 3° per joint. Check each move.`
-              : 'Base coordinates · Move tip advances up to 20 mm or 3° per joint. Check each move.'}
+        {height < 0
+          ? 'Below base · Stop and check pose and calibration.'
+          : resetXY
+            ? `Reset fields, then raise Z alone to at least ${minZ} mm.`
+            : liftOnly
+              ? `Raise Z alone · Z ≥ ${minZ} mm · Check the path before moving.`
+              : !validTip
+                ? `Enter X/Y from −600 to 600 mm and Z from ${minZ} to 600 mm.`
+                : `${distance >= 1 ? 'Target ' + distance.toFixed(1) + ' mm away' : 'Base coordinates'} · Z ≥ ${minZ} mm · Up to 20 mm or 3° per joint.`}
       </small>
     </div>
   );

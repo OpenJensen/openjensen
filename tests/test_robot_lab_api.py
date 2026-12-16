@@ -303,6 +303,119 @@ def test_manual_tip_near_the_base_shortens_down_then_blocks_only_the_unsafe_plan
     asyncio.run(companion.close())
 
 
+def test_manual_tip_keeps_clearance_when_encoders_are_below_the_held_pose(tmp_path):
+    from vla_platform.agent_control import kinematics
+
+    connection(tmp_path)
+    measured = dict(zip(kinematics.JOINTS, [-10, 3, 39.5, 12, 0], strict=True))
+    held = dict(measured, shoulder_lift=2.4, elbow_flex=39, wrist_flex=11.4)
+    session = {
+        "mode": "manual",
+        "torque_enabled": True,
+        "generation": 1,
+        "positions": measured,
+        "targets": held,
+        "joint_limits": dict.fromkeys(measured, {"min": -90, "max": 90}),
+    }
+    writes = []
+
+    def handler(request):
+        if request.method == "POST":
+            writes.append(json.loads(request.content))
+        return httpx.Response(
+            200,
+            json={"session": session, "capabilities": {"arm_steps": True, "arm_targets": True}},
+        )
+
+    companion = bridge(tmp_path, handler)
+    context = {"expected_generation": 1, "frames": {"0": 123}}
+    path = "/api/v1/robot-lab/control/step"
+    with browser(tmp_path, companion) as client:
+        # At 6 mm the nominal shortened step still goes below zero if the same
+        # joint tracking error persists. A numeric goal must not bypass the pad.
+        down = {**context, "direction": "down"}
+        refused = client.post(path, json=down)
+        assert not writes
+        assert refused.status_code == 409
+        assert refused.headers["x-arm-plan"] == "blocked"
+        tip = client.get("/api/v1/robot-lab/status").json()["session"]["tip_mm"]
+        assert tip["down"] == 0 and tip["min_z"] == 12
+        for request in [
+            {"direction": "forward"},
+            {"direction": "tip", "tip_mm": {"z": 4}},
+            {"direction": "tip", "tip_mm": {"z": 9}},
+            {"direction": "tip", "tip_mm": {"x": 260}},
+            {"direction": "tip", "tip_mm": {"x": 260, "z": 14}},
+        ]:
+            response = client.post(path, json={**context, **request})
+            assert response.status_code == 409
+            assert response.headers["x-arm-plan"] == "blocked"
+        assert not writes
+        assert client.post(path, json={**context, "direction": "close"}).is_success
+        assert writes == [{**context, "direction": "close"}]
+        # A five millimetre lift from the encoder reading alone would just
+        # re-send the same held height. Advance once from the held goal.
+        assert client.post(path, json={**context, "direction": "up"}).is_success
+        raised = writes[-1]["targets"]
+        assert writes[-1]["measured"] == measured
+        assert kinematics.forward(raised)[2] > kinematics.forward(held)[2] + 0.001
+        assert kinematics.forward(raised)[2] <= kinematics.forward(held)[2] + 0.0055
+        assert [tip["held"][key] for key in "xyz"] == pytest.approx(
+            [p * 1000 for p in kinematics.forward(held)]
+        )
+        lift = {**context, "direction": "tip", "tip_mm": {"z": 14}}
+        assert client.post(path, json=lift).is_success
+        goals = writes[-1]["targets"]
+        assert kinematics.forward(goals) == pytest.approx(
+            [*kinematics.forward(held)[:2], 0.014], abs=0.0005
+        )
+        projected = {j: goals[j] + measured[j] - held[j] for j in measured}
+        assert kinematics.forward(projected)[2] > kinematics.forward(measured)[2]
+        assert max(abs(goals[j] - measured[j]) for j in goals) <= 2.701
+        # A new reading restores travel. Recheck even if the previous UI
+        # snapshot advertised a longer step.
+        measured["elbow_flex"] = 38
+        held["elbow_flex"] = 37.5
+        assert client.post(path, json=down).is_success
+        goals = writes[-1]["targets"]
+        projected = {j: goals[j] + measured[j] - held[j] for j in measured}
+        assert 0.003 <= kinematics.forward(projected)[2] < kinematics.forward(measured)[2]
+        assert len(writes) == 4
+        # A stalled or disconnected axis must not make relative steps stack up.
+        held["shoulder_lift"] = -1
+        assert client.post(path, json={**context, "direction": "up"}).status_code == 409
+        assert len(writes) == 4
+        held.update(measured)
+        restored = client.get("/api/v1/robot-lab/status").json()["session"]["tip_mm"]
+        assert restored["min_z"] == 3.5 and restored["down"] == 5
+        # If the held pose is below the measured one, never lower the floor.
+        held["elbow_flex"] = 39.5
+        restored = client.get("/api/v1/robot-lab/status").json()["session"]["tip_mm"]
+        assert restored["min_z"] == 3.5
+        assert restored["down"] == pytest.approx(restored["held"]["z"] - 3.5)
+        assert 1 < restored["down"] < 5
+        # A lateral move holds the commanded height even with a tracking gap.
+        measured["elbow_flex"] = 38.5
+        held["elbow_flex"] = 38
+        assert client.post(path, json={**context, "direction": "left"}).is_success
+        goal = kinematics.forward(writes[-1]["targets"])
+        reference = kinematics.forward(held)
+        assert goal[1] > reference[1]
+        assert goal[2] == pytest.approx(reference[2], abs=0.0005)
+        same = {**context, "direction": "tip", "tip_mm": {"z": reference[2] * 1000}}
+        assert client.post(path, json=same).status_code == 409
+        # Either estimate below the base blocks even a lift, not the jaw.
+        for actual, command in [(41.5, 40), (40, 41.5)]:
+            measured["elbow_flex"] = actual
+            held["elbow_flex"] = command
+            before = len(writes)
+            assert client.post(path, json=lift).status_code == 409
+            assert client.post(path, json={**context, "direction": "up"}).status_code == 409
+            assert client.post(path, json={**context, "direction": "open"}).is_success
+            assert writes[before:] == [{**context, "direction": "open"}]
+    asyncio.run(companion.close())
+
+
 def test_manual_targets_are_absolute_bounded_and_keep_grip_independent(tmp_path):
     from vla_platform.agent_control import kinematics
 

@@ -10,6 +10,10 @@ export const robotJoints = [
 ] as const;
 export type ArmDirection = 'forward' | 'back' | 'left' | 'right' | 'up' | 'down' | 'open' | 'close';
 export type TipAxis = 'x' | 'y' | 'z';
+export type ArmTip = Record<TipAxis | 'down', number> & {
+  min_z?: number;
+  held?: Record<TipAxis, number>;
+};
 export type ArmMove =
   | { direction: ArmDirection }
   | { direction: 'tip'; tip_mm: Partial<Record<TipAxis, number>> }
@@ -191,7 +195,7 @@ export type RobotStatus = {
     port: string | null;
     role: RobotRole | null;
     positions: JointValues;
-    tip_mm?: Record<TipAxis | 'down', number>;
+    tip_mm?: ArmTip;
     active_joints?: RobotJoint[];
     targets?: JointValues;
     slider_targets?: JointValues;

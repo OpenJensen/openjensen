@@ -44,6 +44,10 @@ export function ArmStepPad({ lab }: { lab: RobotLabState }) {
   } = lab;
   const big = lab.cameraWorkspace === 'big';
   const tip = session?.tip_mm;
+  const minZ = tip?.min_z ?? 3.5;
+  const height = tip ? Math.min(tip.z, tip.held?.z ?? tip.z) : undefined;
+  const belowBase = height !== undefined && height < 0;
+  const liftOnly = height !== undefined && height < minZ;
   const grip = session?.positions.gripper;
   const limits = session?.joint_limits?.gripper;
   const supportsTargets = big && !!state?.capabilities?.arm_targets;
@@ -113,7 +117,7 @@ export function ArmStepPad({ lab }: { lab: RobotLabState }) {
     const blocked =
       direction === 'open' || direction === 'close'
         ? limits && typeof grip === 'number' && (direction === 'open' ? grip >= limits.max : grip <= limits.min)
-        : tip && (tip.z < 0 || (direction === 'down' && !tip.down));
+        : tip && (belowBase || (liftOnly && direction !== 'up') || (direction === 'down' && !tip.down));
     return (
       <button
         type="button"
@@ -166,6 +170,7 @@ export function ArmStepPad({ lab }: { lab: RobotLabState }) {
               {!targets && <small>Step 5 mm · Grip 5%</small>}
               <span>
                 Est. X {tip.x.toFixed(1)} · Y {tip.y.toFixed(1)} · Z {tip.z.toFixed(1)} mm
+                {tip.held && ' · Held Z ' + tip.held.z.toFixed(1) + ' mm'}
               </span>
               <strong>Grip {grip.toFixed(1)}% open</strong>
             </>
@@ -227,13 +232,15 @@ export function ArmStepPad({ lab }: { lab: RobotLabState }) {
             : ''}
         </span>
       )}
-      {tip && !targets && (tip.z < 0 || tip.down < 5) && (
+      {tip && !targets && (belowBase || tip.down < 5) && (
         <span className="step-limit">
-          {tip.z < 0
-            ? 'Below base estimate · Check pose and calibration'
-            : tip.down
-              ? 'Down limited to ' + tip.down.toFixed(1) + ' mm'
-              : 'Down limit · Use Up or adjust grip'}
+          {belowBase
+            ? 'Below base · Stop and check pose and calibration'
+            : liftOnly
+              ? `Down limit · Z ≥ ${minZ} mm · Lift or adjust grip`
+              : tip.down
+                ? 'Down limited to ' + tip.down.toFixed(1) + ' mm'
+                : 'Down limit · Use Up or adjust grip'}
         </span>
       )}
       {active && (

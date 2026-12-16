@@ -320,9 +320,18 @@ STEP_AXES = {
 MIN_HEIGHT_MM = kinematics.TOLERANCE_M * 1000 + 0.5
 
 
-def down_mm(z_mm):
-    available = min(5.0, z_mm - MIN_HEIGHT_MM)
-    return available if available >= 1 else 0.0
+def tip_clearance(start, reference):
+    # A loaded arm may sit below its held joint goals. Reserve that difference
+    # as well as the model tolerance. Never add it to a motor command.
+    height = start[2] * 1000
+    held_z = reference[2] * 1000
+    min_z = math.ceil((MIN_HEIGHT_MM + max(0.0, held_z - height)) * 10) / 10
+    if 0 <= min(height, held_z) < min_z:
+        # A typed lift should clear the held height by at least the solver
+        # residual plus 0.5 mm of progress. Round the displayed floor upward.
+        min_z = max(min_z, math.ceil((held_z + 1.0) * 10) / 10)
+    available = min(5.0, height - min_z, held_z - MIN_HEIGHT_MM)
+    return min_z, available if available >= 1 else 0.0
 
 
 def with_tip(status):
@@ -332,13 +341,15 @@ def with_tip(status):
     if not isinstance(session, dict) or session.get("mode") != "manual":
         return status
     try:
-        x, y, z = (p * 1000 for p in kinematics.forward(session["positions"]))
+        start = kinematics.forward(session["positions"])
+        reference = kinematics.forward(session.get("targets", session["positions"]))
+        min_z, down = tip_clearance(start, reference)
+        x, y, z = (p * 1000 for p in start)
     except KeyError, ValueError, TypeError, OverflowError:
         return status  # Partial manual sessions have no complete pose.
-    return {
-        **status,
-        "session": {**session, "tip_mm": {"x": x, "y": y, "z": z, "down": down_mm(z)}},
-    }
+    held = {axis: p * 1000 for axis, p in zip("xyz", reference, strict=True)}
+    tip = {"x": x, "y": y, "z": z, "held": held, "down": down, "min_z": min_z}
+    return {**status, "session": {**session, "tip_mm": tip}}
 
 
 def blocked(reason):
@@ -346,54 +357,105 @@ def blocked(reason):
     return HTTPException(409, reason, headers={"X-Arm-Plan": "blocked"})
 
 
+def manual_target(step, start, reference):
+    """Change only the requested coordinates of the held goal, in base metres."""
+    min_z, remaining = tip_clearance(start, reference)
+    lift_only = min(start[2], reference[2]) * 1000 < min_z
+    vertical = isinstance(step, TipTarget) and set(step.tip_mm) == {"z"}
+    if lift_only and step.direction not in {"up", "down"} and not vertical:
+        raise blocked(f"Raise Z alone to at least {min_z:g} mm before moving sideways.")
+    target = reference.copy()
+    if isinstance(step, TipTarget):
+        if "z" in step.tip_mm and step.tip_mm["z"] < min_z:
+            raise blocked(f"Down limit. Use Z ≥ {min_z:g} mm or adjust the grip.")
+        for axis, value in step.tip_mm.items():
+            target["xyz".index(axis)] = value / 1000
+        delta = kinematics.difference(target, reference)
+        distance = kinematics.norm(delta)
+        if distance < 0.001:
+            raise blocked("Held goal already within 1 mm of this target. Check the arm.")
+        scale = min(1.0, (kinematics.MAX_STEP_M - 0.0005) / distance)
+        target = [p + d * scale for p, d in zip(reference, delta, strict=True)]
+    elif step.direction == "down":
+        if not remaining:
+            raise blocked("Down limit at the base. Use Up or adjust the grip.")
+        target[2] -= remaining / 1000
+    else:
+        axis, sign = STEP_AXES[step.direction]
+        target[axis] += sign * 0.005
+    return target
+
+
+def bounded_goal(measured, held, start, reference, target, limits):
+    """Bound one step against both the live encoders and the held motor goals."""
+    joints = kinematics.JOINTS
+    current = [math.radians(measured[j]) for j in joints]
+    bounds = kinematics.bounds_for(limits)
+    if any(not lo <= q <= hi for q, (lo, hi) in zip(current, bounds, strict=True)):
+        raise blocked("Current pose outside calibrated geometry. Check the arm.")
+    # Keep 0.3 degrees for readback drift before the companion's 3 degree check.
+    if any(abs(held[j] - measured[j]) > 2.7 for j in joints) or (
+        kinematics.norm(kinematics.difference(reference, start)) > kinematics.MAX_STEP_M
+    ):
+        raise blocked("Arm has not reached the held pose. Check the arm before moving.")
+    solution = kinematics.solve(target, held, limits)
+    delta = {j: math.degrees(q) - held[j] for j, q in zip(joints, solution, strict=True)}
+    # Shorten the plan before sending it. No movement or retries in this loop.
+    scale = 1.0
+    for _ in range(16):
+        goals = {j: held[j] + scale * delta[j] for j in joints}
+        end = kinematics.forward(goals)
+        if (
+            all(abs(goals[j] - measured[j]) <= 2.7 and abs(scale * delta[j]) <= 2.7 for j in joints)
+            and kinematics.norm(kinematics.difference(end, start)) <= kinematics.MAX_STEP_M
+            and kinematics.norm(kinematics.difference(end, reference)) <= kinematics.MAX_STEP_M
+        ):
+            break
+        scale *= 0.75
+    else:
+        raise blocked("No bounded step from this pose. Check the arm.")
+
+    # Also test the motion if the observed joint tracking error persists.
+    # This second pose is never sent to the motors.
+    projected = [math.radians(measured[j] + scale * delta[j]) for j in joints]
+    loaded = kinematics.forward_radians(projected)
+    commanded = [math.radians(goals[j]) for j in joints]
+    if (
+        any(not lo <= q <= hi for q, (lo, hi) in zip(projected, bounds, strict=True))
+        or min(end[2], loaded[2]) < min(start[2], kinematics.TOLERANCE_M) - 1e-9
+        or kinematics.norm(kinematics.difference(loaded, start)) > kinematics.MAX_STEP_M
+        or not kinematics.above_base_path(current, commanded)
+        or not kinematics.above_base_path(current, projected)
+    ):
+        raise blocked("Insufficient clearance. Check the pose and the held position.")
+    # Require progress both from the previous command and under the estimated load.
+    movement = kinematics.difference(target, reference)
+    expected = kinematics.difference(loaded, start)
+    if (
+        max(
+            kinematics.norm(kinematics.difference(end, target)),
+            kinematics.norm(kinematics.difference(expected, movement)),
+        )
+        >= kinematics.norm(movement) - 0.0005
+    ):
+        raise blocked("No bounded progress. Choose a nearer point or raise the tip.")
+    return goals
+
+
 def plan_step(session, step):
     try:
         measured = {j: session["positions"][j] for j in kinematics.JOINTS}
+        held = session.get("targets", measured)
         limits = {
             j: (session["joint_limits"][j]["min"], session["joint_limits"][j]["max"])
             for j in kinematics.JOINTS
         }
         start = kinematics.forward(measured)
-        if start[2] < 0:
+        reference = kinematics.forward(held)
+        if min(start[2], reference[2]) < 0:
             raise blocked("Tip estimated below base. Check the pose and midpoint calibration.")
-        target = start.copy()
-        if isinstance(step, TipTarget):
-            for axis, value in step.tip_mm.items():
-                target["xyz".index(axis)] = value / 1000
-            if target[2] < start[2] and target[2] * 1000 < MIN_HEIGHT_MM:
-                raise blocked(f"Down limit. Use Z ≥ {MIN_HEIGHT_MM} mm or adjust the grip.")
-            delta = kinematics.difference(target, start)
-            distance = kinematics.norm(delta)
-            if distance < 0.001:
-                raise blocked("Tip already within 1 mm of this target.")
-            # One press, one nearby goal. Never queue a path or a second command.
-            scale = min(1.0, (kinematics.MAX_STEP_M - 0.0005) / distance)
-            target = [p + d * scale for p, d in zip(start, delta, strict=True)]
-        elif step.direction == "down":
-            remaining = down_mm(start[2] * 1000)
-            if not remaining:
-                raise blocked("Down limit at the base. Use Up or adjust the grip.")
-            target[2] -= remaining / 1000
-        else:
-            axis, sign = STEP_AXES[step.direction]
-            target[axis] += sign * 0.005
-        solution = kinematics.solve(target, measured, limits)
-        goals = {
-            j: math.degrees(angle) for j, angle in zip(kinematics.JOINTS, solution, strict=True)
-        }
-        # Fit a distant target into the same joint bounds as the step pad.
-        # Keep some room for encoder drift between planning and admission.
-        peak = max(abs(goals[j] - measured[j]) for j in goals)
-        if peak > 2.7:
-            goals = {j: measured[j] + (goals[j] - measured[j]) * 2.7 / peak for j in goals}
-        end = kinematics.forward(goals)
-        if (
-            end[2] < min(start[2], kinematics.TOLERANCE_M) - 1e-9
-            or kinematics.norm(kinematics.difference(end, start)) > kinematics.MAX_STEP_M
-            or kinematics.norm(kinematics.difference(end, target))
-            >= kinematics.norm(kinematics.difference(start, target)) - 0.0005
-        ):
-            raise blocked("No bounded progress. Choose a nearer point or raise the tip.")
+        target = manual_target(step, start, reference)
+        goals = bounded_goal(measured, held, start, reference, target, limits)
         return {"targets": goals, "measured": measured}
     except KeyError, TypeError, OverflowError:
         raise HTTPException(

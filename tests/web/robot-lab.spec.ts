@@ -1305,7 +1305,10 @@ test('Big Picture keeps only selected cameras and single-step controls without s
   expect(state.errors).toEqual([]);
 });
 
-async function atBase(page: Page) {
+async function atBase(
+  page: Page,
+  tip = { x: 283, y: 40, z: 3.8, down: 0, min_z: 3.5, held: { x: 283, y: 40, z: 3.8 } },
+) {
   const state = await fixture(page, true);
   Object.assign(state.status.capabilities, {
     timed_preview: true,
@@ -1313,7 +1316,7 @@ async function atBase(page: Page) {
     arm_targets: true,
     multi_camera_recording: true,
   });
-  state.status.session.tip_mm = { x: 283, y: 40, z: 3.8, down: 0 };
+  state.status.session.tip_mm = tip;
   state.cameras.push({ index: 4, name: 'Wrist USB', width: 640, height: 480 });
   let sequence = 100;
   await page.route('**/api/v1/robot-lab/camera.jpg?**', (route) =>
@@ -1359,6 +1362,40 @@ test('Big Picture at the base keeps grip and Up available after a refused plan b
   await expect(unlock).not.toBeChecked();
   await expect(up).toBeDisabled();
   await view.getByRole('button', { name: 'Stop arm and disable torque' }).click();
+});
+
+test('Big Picture respects the live height margin in both Steps and Targets', async ({ page }) => {
+  const { state, view } = await atBase(page, {
+    x: 280,
+    y: 38,
+    z: 6,
+    down: 0,
+    min_z: 12,
+    held: { x: 283, y: 40, z: 11 },
+  });
+  await expect(view.getByText(/Z 6.0 mm · Held Z 11.0 mm/)).toBeVisible();
+  await expect(view.getByRole('button', { name: 'Down', exact: true })).toBeDisabled();
+  await expect(view.getByRole('button', { name: 'Forward', exact: true })).toBeDisabled();
+  await expect(view.getByRole('button', { name: 'Close gripper' })).toBeEnabled();
+  await expect(view.getByText(/Z ≥ 12 mm/)).toBeVisible();
+  await view.getByRole('button', { name: 'Targets', exact: true }).click();
+  const move = view.getByRole('button', { name: 'Move tip', exact: true });
+  const z = view.getByRole('spinbutton', { name: 'Z target in mm' });
+  expect(Number(await z.inputValue())).toBe(11);
+  await expect(view.getByRole('slider', { name: 'Z target slider' })).toHaveAttribute('min', '12');
+  await expect(view.getByRole('spinbutton', { name: 'X target in mm' })).toBeDisabled();
+  await z.fill('4');
+  await expect(move).toBeDisabled();
+  await view.getByRole('spinbutton', { name: 'Grip target in percent' }).fill('15');
+  await expect(view.getByRole('button', { name: 'Set grip' })).toBeEnabled();
+  await z.fill('14');
+  await expect(move).toBeEnabled();
+  expect(writes(state, '/control/step')).toHaveLength(0);
+  await move.click();
+  await expect.poll(() => writes(state, '/control/step').length).toBe(1);
+  expect(writes(state, '/control/step')[0].body.tip_mm).toEqual({ z: 14 });
+  await view.getByRole('button', { name: 'Stop arm and disable torque' }).click();
+  expect(state.errors).toEqual([]);
 });
 
 test('Big Picture targets stage numbers and long sliders until an explicit guarded move', async ({
