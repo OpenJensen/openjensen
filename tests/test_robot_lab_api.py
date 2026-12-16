@@ -507,8 +507,11 @@ def test_manual_pad_under_load_checks_the_new_goal_and_does_not_stack_lifts(tmp_
     asyncio.run(companion.close())
 
 
-@pytest.mark.parametrize("offset", [(0, -30, -4, -12, 0), (0, -29, -15, 2, 0)])
-def test_manual_pad_retracts_under_steady_load_and_checks_feedback(tmp_path, offset):
+@pytest.mark.parametrize(
+    "offset, fine",
+    [((0, -30, -4, -12, 0), False), ((0, -29, -15, 2, 0), False), ((0, -34, -5, -11, 0), True)],
+)
+def test_manual_pad_retracts_under_steady_load_and_checks_feedback(tmp_path, offset, fine):
     from vla_platform.agent_control import kinematics as k
 
     connection(tmp_path)
@@ -546,7 +549,13 @@ def test_manual_pad_retracts_under_steady_load_and_checks_feedback(tmp_path, off
         assert max(abs(goal[j] - held[j]) for j in goal) <= 2.7
         loaded = {j: measured[j] + goal[j] - held[j] for j in goal}
         for before, after in [(reference, k.forward(goal)), (start, k.forward(loaded))]:
-            assert before[0] - after[0] > 0.0005
+            progress = before[0] - after[0]
+            if fine:
+                assert 0.00025 < progress <= 0.0005
+                assert k.norm(k.difference(after, before)) <= 0.0005
+                assert k.norm(k.difference(after[1:], before[1:])) <= progress / 2
+            else:
+                assert progress > 0.0005
             assert k.norm(k.difference(after, before)) <= k.TOLERANCE_M
             assert abs(before[2] - after[2]) < 0.001
         # A new frame alone does not mean the first motion happened.
@@ -567,6 +576,24 @@ def test_manual_pad_retracts_under_steady_load_and_checks_feedback(tmp_path, off
         assert client.post(path, json={**left, "frames": {"0": 5}}).is_success
         assert len(writes) == 3
     asyncio.run(companion.close())
+
+
+def test_fine_horizontal_step_requires_both_predictions_to_follow_one_axis():
+    from vla_platform.robot_lab_api import fine_horizontal_step
+
+    back = (-0.005, 0, 0)
+    direct = (-0.0004, 0, 0)
+    assert fine_horizontal_step(back, (direct, (-0.00035, 0, 0.0001)))
+    for drift in [
+        (0.0004, 0, 0),
+        (-0.0002, 0, 0),
+        (-0.0004, 0.00021, 0),
+        (-0.0004, 0, -0.00021),
+    ]:
+        assert not fine_horizontal_step(back, (direct, drift))
+        assert not fine_horizontal_step(back, (drift, direct))
+    assert not fine_horizontal_step((-0.005, 0.0001, 0), (direct, direct))
+    assert not fine_horizontal_step((-0.005, 0, 0.0001), (direct, direct))
 
 
 def test_manual_targets_are_absolute_bounded_and_keep_grip_independent(tmp_path):

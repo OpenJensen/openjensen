@@ -440,6 +440,18 @@ def bounded_goal(measured, held, start, reference, target, limits):
     raise blocked("No checked step in that direction. Check the pose and the held position.")
 
 
+def fine_horizontal_step(movement, changes):
+    """A rounded half-millimetre jog must still travel mostly along the chosen axis."""
+    if movement[2] or (movement[0] and movement[1]):
+        return False
+    axis = 0 if movement[0] else 1
+    for change in changes:
+        advance = change[axis] * math.copysign(1, movement[axis])
+        if advance <= 0.00025 or math.hypot(change[1 - axis], change[2]) > advance / 2:
+            return False
+    return True
+
+
 def fit_step(current, previous, bounds, limits, start, reference, target, *, lift, steady):
     """For a steady load, refit a short step up to the companion's readback limit.
 
@@ -465,8 +477,16 @@ def fit_step(current, previous, bounds, limits, start, reference, target, *, lif
         windows.append((now + low * tick - old, now + high * tick - old))
 
     _, columns = kinematics.forward_radians(previous, jacobian=True)
-    scale = 1.0
-    for _ in range(16):
+    scales = [0.75**i for i in range(16)]
+    fine = (
+        steady and movement[2] == 0 and start[2] * 1000 >= tip_clearance(start, reference)[0] + 0.5
+    )
+    if fine:
+        # The geometric sequence can skip a whole pair of feasible motor
+        # ticks. Sample the last half millimetre more closely, in order.
+        scales = [s for s in scales if s * distance > 0.0005]
+        scales.extend(mm / (1000 * distance) for mm in (0.5, 0.45, 0.4, 0.35, 0.3))
+    for scale in scales:
         requested = [scale * d for d in movement]
         delta = kinematics.constrained_delta(columns, requested, windows)
         # The companion truncates positive raw counts. Stay just inside the
@@ -480,7 +500,6 @@ def fit_step(current, previous, bounds, limits, start, reference, target, *, lif
         ]
         end = kinematics.forward_radians(commanded)
         loaded = kinematics.forward_radians(projected)
-        scale *= 0.75
         travel = max(math.dist(end, reference), math.dist(loaded, start))
         gap_after = math.dist(end, start)
         extra_lift = gap_after > kinematics.MAX_STEP_M
@@ -505,15 +524,22 @@ def fit_step(current, previous, bounds, limits, start, reference, target, *, lif
         ):
             continue
         actual = kinematics.difference(loaded, start)
+        changes = (kinematics.difference(end, reference), actual)
         # A saturated joint can make a nominal step veer sideways. Refit
         # a shorter move if either prediction misses this increment by 1 mm.
-        if (
-            max(math.dist(d, requested) for d in (kinematics.difference(end, reference), actual))
-            > 0.001
-        ):
+        if max(math.dist(d, requested) for d in changes) > 0.001:
             continue
         if max(math.dist(end, target), math.dist(actual, movement)) >= distance - 0.0005:
-            continue
+            # At the readback limit, moving the remaining axes by whole
+            # ticks can round a half-millimetre jog down. Never apply this
+            # exception to height changes or a move close to the floor.
+            if not (
+                fine
+                and scale * distance <= 0.0005
+                and travel <= 0.0005
+                and fine_horizontal_step(movement, changes)
+            ):
+                continue
         if not (
             kinematics.above_base_path(current, commanded)
             and kinematics.above_base_path(current, projected)
