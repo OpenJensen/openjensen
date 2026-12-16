@@ -126,6 +126,34 @@ def above_base_path(current, goal):
     )
 
 
+def damped_delta(columns, error):
+    matrix = [
+        [sum(c[i] * c[j] for c in columns) + (0.000025 if i == j else 0.0) for j in range(3)]
+        for i in range(3)
+    ]
+    dual = linear_solve(matrix, error)
+    return [sum(c[i] * dual[i] for i in range(3)) for c in columns]
+
+
+def constrained_delta(columns, movement, bounds):
+    """Fit a local Cartesian increment, fixing one saturated joint at a time."""
+    delta = [0.0] * len(columns)
+    free = list(range(len(columns)))
+    while free:
+        changes = damped_delta([columns[j] for j in free], movement)
+        excess = {}
+        for j, value in zip(free, changes, strict=True):
+            low, high = bounds[j]
+            delta[j] = min(high, max(low, value))
+            excess[j] = abs(value - delta[j])
+        joint = max(free, key=excess.get)
+        if not excess[joint]:
+            break
+        free.remove(joint)
+        movement = difference(movement, [delta[joint] * x for x in columns[joint]])
+    return delta
+
+
 def solve(target, measured, limits):
     if len(target) != 3 or any(type(v) not in {int, float} or not math.isfinite(v) for v in target):
         raise ValueError("A gripper target needs three finite coordinates in metres")
@@ -156,15 +184,7 @@ def solve(target, measured, limits):
                 if above_base_path(current, q):
                     solutions.append(q)
                 break
-            matrix = [
-                [
-                    sum(c[i] * c[j] for c in columns) + (0.000025 if i == j else 0.0)
-                    for j in range(3)
-                ]
-                for i in range(3)
-            ]
-            dual = linear_solve(matrix, error)
-            delta = [sum(c[i] * dual[i] for i in range(3)) for c in columns]
+            delta = damped_delta(columns, error)
             scale = min(1.0, 0.12 / max(max(abs(x) for x in delta), 1e-12))
             improved = False
             for _ in range(12):

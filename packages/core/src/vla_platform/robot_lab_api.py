@@ -386,60 +386,113 @@ def manual_target(step, start, reference):
     return target
 
 
+# Standard SO101 position mode uses 4095 intervals per turn. Leave 0.3°
+# for the companion's fresh encoder read before its hard 3° step check.
+TICK_DEG = 360 / 4095
+STEP_DEG = 2.7
+
+
 def bounded_goal(measured, held, start, reference, target, limits):
-    """Bound one step against both the live encoders and the held motor goals."""
+    """Fit one motor packet. All trials below are local and never move the arm."""
     joints = kinematics.JOINTS
     current = [math.radians(measured[j]) for j in joints]
+    previous = [math.radians(held[j]) for j in joints]
     bounds = kinematics.bounds_for(limits)
     if any(not lo <= q <= hi for q, (lo, hi) in zip(current, bounds, strict=True)):
         raise blocked("Current pose outside calibrated geometry. Check the arm.")
-    # Keep 0.3 degrees for readback drift before the companion's 3 degree check.
-    if any(abs(held[j] - measured[j]) > 2.7 for j in joints) or (
-        kinematics.norm(kinematics.difference(reference, start)) > kinematics.MAX_STEP_M
-    ):
-        raise blocked("Arm has not reached the held pose. Check the arm before moving.")
-    solution = kinematics.solve(target, held, limits)
-    delta = {j: math.degrees(q) - held[j] for j, q in zip(joints, solution, strict=True)}
-    # Shorten the plan before sending it. No movement or retries in this loop.
+    gap = math.dist(start, reference)
+    worst = max(joints, key=lambda j: abs(measured[j] - held[j]))
+    lag = abs(measured[worst] - held[worst])
+    if lag > 3.0 or gap > kinematics.MAX_STEP_M + 0.0005:
+        raise blocked(
+            f"Tracking gap {gap * 1000:.1f} mm, {worst} {lag:.2f}°. "
+            "Wait for the arm to settle. If unchanged, stop and check the arm."
+        )
+
+    # Check reachability and the calibrated held pose before fitting a local step.
+    kinematics.solve(target, held, limits)
+    movement = kinematics.difference(target, reference)
+    distance = kinematics.norm(movement)
+    # A vertical tracking offset is already present before the click. With
+    # stable feedback, allow at most one model tolerance of additional lift.
+    # A stalled lift cannot accumulate: the next start must be within 20 mm.
+    lift = (
+        movement[:2] == (0.0, 0.0)
+        and movement[2] > 0
+        and reference[2] > start[2]
+        and gap <= kinematics.MAX_STEP_M
+        and math.dist(start[:2], reference[:2]) <= kinematics.TOLERANCE_M
+    )
+
+    # Intersect the bounds for both the unloaded and tracking-error projections.
+    # Fit in whole encoder ticks so rounding does not push an axis over its limit.
+    tick = math.radians(TICK_DEG)
+    span = math.radians(STEP_DEG)
+    windows = []
+    for now, old, (lo, hi) in zip(current, previous, bounds, strict=True):
+        lower = max(lo, lo + old - now, now - span, old - span)
+        upper = min(hi, hi + old - now, now + span, old + span)
+        low = math.ceil((lower - now) / tick - 1e-9)
+        high = math.floor((upper - now) / tick + 1e-9)
+        if low > high:
+            raise blocked("No step inside the calibrated limits. Check the arm.")
+        windows.append((now + low * tick - old, now + high * tick - old))
+
+    _, columns = kinematics.forward_radians(previous, jacobian=True)
     scale = 1.0
     for _ in range(16):
-        goals = {j: held[j] + scale * delta[j] for j in joints}
-        end = kinematics.forward(goals)
-        if (
-            all(abs(goals[j] - measured[j]) <= 2.7 and abs(scale * delta[j]) <= 2.7 for j in joints)
-            and kinematics.norm(kinematics.difference(end, start)) <= kinematics.MAX_STEP_M
-            and kinematics.norm(kinematics.difference(end, reference)) <= kinematics.MAX_STEP_M
-        ):
-            break
+        requested = [scale * d for d in movement]
+        delta = kinematics.constrained_delta(columns, requested, windows)
+        # The companion truncates positive raw counts. Stay just inside the
+        # chosen tick when converting calibrated degrees back to raw counts.
+        commanded = [
+            now + round((old + d - now) / tick) * tick
+            for now, old, d in zip(current, previous, delta, strict=True)
+        ]
+        projected = [
+            now + new - old for now, new, old in zip(current, commanded, previous, strict=True)
+        ]
+        end = kinematics.forward_radians(commanded)
+        loaded = kinematics.forward_radians(projected)
         scale *= 0.75
-    else:
-        raise blocked("No bounded step from this pose. Check the arm.")
-
-    # Also test the motion if the observed joint tracking error persists.
-    # This second pose is never sent to the motors.
-    projected = [math.radians(measured[j] + scale * delta[j]) for j in joints]
-    loaded = kinematics.forward_radians(projected)
-    commanded = [math.radians(goals[j]) for j in joints]
-    if (
-        any(not lo <= q <= hi for q, (lo, hi) in zip(projected, bounds, strict=True))
-        or min(end[2], loaded[2]) < min(start[2], kinematics.TOLERANCE_M) - 1e-9
-        or kinematics.norm(kinematics.difference(loaded, start)) > kinematics.MAX_STEP_M
-        or not kinematics.above_base_path(current, commanded)
-        or not kinematics.above_base_path(current, projected)
-    ):
-        raise blocked("Insufficient clearance. Check the pose and the held position.")
-    # Require progress both from the previous command and under the estimated load.
-    movement = kinematics.difference(target, reference)
-    expected = kinematics.difference(loaded, start)
-    if (
-        max(
-            kinematics.norm(kinematics.difference(end, target)),
-            kinematics.norm(kinematics.difference(expected, movement)),
-        )
-        >= kinematics.norm(movement) - 0.0005
-    ):
-        raise blocked("No bounded progress. Choose a nearer point or raise the tip.")
-    return goals
+        travel = max(math.dist(end, reference), math.dist(loaded, start))
+        # A short lift may extend the existing vertical lag. Never spend
+        # that allowance on a lateral command, a descent or a long move.
+        extra_lift = math.dist(end, start) > kinematics.MAX_STEP_M
+        if extra_lift and not (
+            lift
+            and travel <= kinematics.TOLERANCE_M
+            and math.dist(end[:2], reference[:2]) <= 0.0005
+            and math.dist(loaded[:2], start[:2]) <= 0.0005
+        ):
+            continue
+        if (
+            travel > min(distance + 0.0005, kinematics.MAX_STEP_M)
+            or min(end[2], loaded[2]) < min(start[2], kinematics.TOLERANCE_M) - 1e-9
+        ):
+            continue
+        actual = kinematics.difference(loaded, start)
+        # A saturated joint can make a nominal step veer sideways. Refit
+        # a shorter move if either prediction misses this increment by 1 mm.
+        if (
+            max(math.dist(d, requested) for d in (kinematics.difference(end, reference), actual))
+            > 0.001
+        ):
+            continue
+        if max(math.dist(end, target), math.dist(actual, movement)) >= distance - 0.0005:
+            continue
+        if not (
+            kinematics.above_base_path(current, commanded)
+            and kinematics.above_base_path(current, projected)
+            and kinematics.above_base_path(previous, commanded)
+        ):
+            continue
+        goals = {
+            j: min(limits[j][1], math.degrees(q) + 1e-9)
+            for j, q in zip(joints, commanded, strict=True)
+        }
+        return goals, extra_lift or lag > STEP_DEG or gap > kinematics.MAX_STEP_M
+    raise blocked("Cannot make progress within joint and height limits. Check the pose.")
 
 
 def plan_step(session, step):
@@ -455,8 +508,8 @@ def plan_step(session, step):
         if min(start[2], reference[2]) < 0:
             raise blocked("Tip estimated below base. Check the pose and midpoint calibration.")
         target = manual_target(step, start, reference)
-        goals = bounded_goal(measured, held, start, reference, target, limits)
-        return {"targets": goals, "measured": measured}
+        goals, recheck = bounded_goal(measured, held, start, reference, target, limits)
+        return {"targets": goals, "measured": measured}, recheck
     except KeyError, TypeError, OverflowError:
         raise HTTPException(
             409, "Read all five arm positions and calibrated limits before stepping"
@@ -482,7 +535,21 @@ async def arm_step(step: ArmStep | TipTarget | GripTarget, request: Request):
     payload = step.model_dump()
     if isinstance(step, TipTarget) or step.direction in STEP_AXES:
         payload.pop("tip_mm", None)
-        payload.update(await asyncio.to_thread(plan_step, session, step))
+        plan, recheck = await asyncio.to_thread(plan_step, session, step)
+        if recheck:
+            # Require stable feedback across companion ticks. The companion
+            # still checks the generation, frames, alarms and live bus on send.
+            await asyncio.sleep(0.06)
+            latest = (await bridge.status()).get("session") or {}
+            if any(
+                session.get(key) != latest.get(key)
+                for key in ("mode", "generation", "torque_enabled", "joint_limits", "targets")
+            ) or any(
+                (latest.get("positions") or {}).get(j) != value
+                for j, value in plan["measured"].items()
+            ):
+                raise blocked("Arm or hold changed. Wait for a steady pose before stepping.")
+        payload.update(plan)
     elif isinstance(step, GripTarget):
         limits = (session.get("joint_limits") or {}).get("gripper") or {}
         if not limits.get("min", 101) <= step.opening_pct <= limits.get("max", -1):
