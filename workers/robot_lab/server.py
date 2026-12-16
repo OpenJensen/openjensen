@@ -62,7 +62,14 @@ from lerobot_control import (
     configure_passive_leader,
     prepare_single_turn_feedback,
 )
-from motion import MiddleMotion, RestMotion, control_limits, middle_targets, step_target
+from motion import (
+    TICKS_PER_DEGREE,
+    MiddleMotion,
+    RestMotion,
+    control_limits,
+    middle_targets,
+    step_target,
+)
 from policy import PolicyRunner
 from policy_install import install_archive
 from recording import MAX_RECORDING_FPS, CaptureProbe, CaptureRate, Collection
@@ -303,6 +310,7 @@ class RobotLab:
             self.calibration_state["error"] = f"Calibration checkpoint needs inspection: {error}"
         self.heartbeat = time.monotonic()
         self.last_jog = 0.0
+        self.joint_feedback = {}
         self.writer = None
         self.recording_error = None
         self.recording_fps_mode = "manual"
@@ -885,6 +893,7 @@ class RobotLab:
                 "partial_control": hardware,
                 "timed_preview": True,
                 "arm_steps": hardware,
+                "joint_steps": hardware,
                 "arm_targets": hardware,
                 "joint_sliders": hardware,
                 "large_joint_steps": hardware,
@@ -1967,6 +1976,43 @@ class RobotLab:
                     self.controller.bridge.safe_ranges = {}
         return self.status()
 
+    def _joint_step(self, payload, raw, limits):
+        """Adjust one held motor goal, using the same raw increments as manual jog."""
+        joint, delta = payload.get("joint"), payload.get("delta")
+        if (
+            set(payload) != {"direction", "joint", "delta", "expected_generation", "frames"}
+            or not isinstance(joint, str)
+            or joint not in JOINTS
+            or joint == "gripper"
+            or type(delta) is not int
+            or abs(delta) not in (1, 2, 5)
+        ):
+            raise RequestError("Choose one arm joint and a 1, 2 or 5 degree step")
+        held = self.commanded_raw[joint]
+        previous = self.joint_feedback.get(joint)
+        if (
+            previous
+            and previous[:2] == (self.generation, held)
+            and abs(raw[joint] - previous[2]) < 2
+        ):
+            raise RequestError(
+                "No encoder response to the last joint step. Stop and check the arm."
+            )
+        # Do not advance an already lagging hold farther away from the encoder.
+        if (held - raw[joint]) * (1 if delta > 0 else -1) > 3 * TICKS_PER_DEGREE:
+            raise RequestError(
+                "Wait for the joint to settle. If unchanged, stop and check the arm."
+            )
+        goal = step_target(joint, delta, self.commanded_raw, self.calibration)
+        # Saved wrist travel can be narrower than the motor calibration.
+        limit = limits[joint]["max" if delta > 0 else "min"]
+        room = (limit - normalized(joint, held, self.calibration)) * TICKS_PER_DEGREE
+        bound = held + math.trunc(room + math.copysign(1e-8, room))
+        goal = min(goal, bound) if delta > 0 else max(goal, bound)
+        if (goal - held) * delta <= 0:
+            raise RequestError("Joint is already at its limit")
+        return {joint: normalized(joint, goal, self.calibration)}
+
     def arm_step(self, payload):
         """Admit one coordinated manual step against the live encoders and displayed views."""
         generation = payload.get("expected_generation")
@@ -2006,7 +2052,10 @@ class RobotLab:
                 raw = self._read_positions(bus, self.calibration)
                 if self.motor_alarms.get("follower"):
                     raise RequestError("Check the motor alarm before stepping")
-                if direction in ("open", "close"):
+                limits = self._joint_limits()
+                if direction == "joint":
+                    goals = self._joint_step(payload, raw, limits)
+                elif direction in ("open", "close"):
                     goal = step_target(
                         "gripper", 5 if direction == "open" else -5, raw, self.calibration
                     )
@@ -2044,7 +2093,6 @@ class RobotLab:
                             )
                 else:
                     raise RequestError("Unknown step direction")
-                limits = self._joint_limits()
                 for j, goal in goals.items():
                     position = normalized(j, raw[j], self.calibration)
                     if not (
@@ -2063,6 +2111,9 @@ class RobotLab:
                 sent = self.controller.command(goals)
                 if generation != self.generation:
                     raise RequestError("Session has stopped")
+                if direction == "joint":
+                    joint = payload["joint"]
+                    self.joint_feedback[joint] = (generation, sent[joint], raw[joint])
                 self.commanded_raw.update(sent)
                 self.action.update(
                     {j: normalized(j, value, self.calibration) for j, value in sent.items()}

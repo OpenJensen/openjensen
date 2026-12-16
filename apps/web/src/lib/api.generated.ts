@@ -2704,7 +2704,7 @@ export interface paths {
         put?: never;
         /**
          * Arm Step
-         * @description Send one checked step, bounded tip move in base millimetres or gripper opening in percent.
+         * @description Send one joint increment, tip move or gripper opening with the displayed frame stamps.
          */
         post: operations["arm_step_api_v1_robot_lab_control_step_post"];
         delete?: never;
@@ -5417,6 +5417,27 @@ export interface components {
             submission: "job" | "interactive" | "upload";
             /** Title */
             title: string;
+        };
+        /** JointStep */
+        JointStep: {
+            /** Delta */
+            delta: number;
+            /**
+             * Direction
+             * @constant
+             */
+            direction: "joint";
+            /** Expected Generation */
+            expected_generation: number;
+            /** Frames */
+            frames: {
+                [key: string]: number;
+            };
+            /**
+             * Joint
+             * @enum {string}
+             */
+            joint: "shoulder_pan" | "shoulder_lift" | "elbow_flex" | "wrist_flex" | "wrist_roll";
         };
         JsonValue: unknown;
         /** Labels */
@@ -12961,7 +12982,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ArmStep"] | components["schemas"]["TipTarget"] | components["schemas"]["GripTarget"];
+                "application/json": components["schemas"]["ArmStep"] | components["schemas"]["JointStep"] | components["schemas"]["TipTarget"] | components["schemas"]["GripTarget"];
             };
         };
         responses: {

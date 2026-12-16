@@ -2373,6 +2373,89 @@
 .robot-lab-big .big-actions button[data-limit='true'] {
   opacity: 0.5;
 }
+.robot-lab-big .target-toolbar .joint-increment {
+  margin: 0;
+}
+.robot-lab-big .joint-pad {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: clamp(8px, 1.25vw, 24px);
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.joint-pad [data-joint] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  --joint-color: var(--accent);
+}
+.joint-pad [data-joint^='wrist'] {
+  --joint-color: #81dfc1;
+}
+.joint-pad [data-joint='gripper'] {
+  --joint-color: #ffd279;
+}
+.joint-pad [data-joint] > div {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 3px;
+  font-size: clamp(14px, 1.2vw, 21px);
+}
+.joint-pad [data-joint] span {
+  color: var(--muted);
+  font-size: 0.93em;
+}
+.robot-lab-big .joint-pad button {
+  min-height: clamp(56px, 8.5vh, 104px);
+  padding: 4px 0;
+  font-size: clamp(20px, 1.85vw, 34px);
+  color: var(--joint-color);
+}
+.robot-lab-big .joint-pad [data-joint='gripper'] button {
+  font-size: clamp(16px, 1.35vw, 25px);
+}
+.robot-lab-big .joint-pad button:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.robot-lab-big .joint-pad button[data-limit='true'] {
+  opacity: 0.45;
+}
+.robot-lab-big .joint-pad button:enabled:hover {
+  background: #284361;
+  border-color: var(--joint-color);
+}
+@media (max-width: 1080px) {
+  .robot-lab-big .joint-pad {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .robot-lab-big .joint-pad button {
+    min-height: 46px;
+  }
+  .robot-lab-big .joint-note {
+    display: none;
+  }
+}
+@media (max-width: 540px) {
+  .robot-lab-big .joint-pad {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .robot-lab-big .target-toolbar:has(.joint-increment) button {
+    padding-inline: 8px;
+    min-width: 36px;
+  }
+}
+@media (max-height: 510px) {
+  .robot-lab-big .joint-pad button {
+    min-height: 36px;
+    font-size: 16px;
+  }
+  .joint-pad [data-joint] {
+    gap: 3px;
+  }
+}
 .robot-lab-big .arm-targets {
   display: grid;
   grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);

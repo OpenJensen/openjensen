@@ -16,6 +16,7 @@ export type ArmTip = Record<TipAxis | 'down', number> & {
 };
 export type ArmMove =
   | { direction: ArmDirection }
+  | { direction: 'joint'; joint: Exclude<RobotJoint, 'gripper'>; delta: number }
   | { direction: 'tip'; tip_mm: Partial<Record<TipAxis, number>> }
   | { direction: 'grip'; opening_pct: number };
 export class BlockedArmPlan extends ApiError {}
@@ -186,6 +187,7 @@ export type RobotStatus = {
     camera_mode_controls?: boolean;
     timed_preview?: boolean;
     arm_steps?: boolean;
+    joint_steps?: boolean;
     arm_targets?: boolean;
   };
   session?: {

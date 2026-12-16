@@ -1305,6 +1305,79 @@ test('Big Picture keeps only selected cameras and single-step controls without s
   expect(state.errors).toEqual([]);
 });
 
+test('Big Picture defaults to direct joint buttons and sends one isolated step per click', async ({
+  page,
+}, testInfo) => {
+  const state = await fixture(page, true);
+  Object.assign(state.status.capabilities, {
+    timed_preview: true,
+    arm_steps: true,
+    arm_targets: true,
+    joint_steps: true,
+  });
+  let sequence = 100;
+  await page.route('**/api/v1/robot-lab/camera.jpg?**', (route) =>
+    route.fulfill({ headers: { 'X-Capture-Us': String(++sequence) }, contentType: 'image/png', body: pixel }),
+  );
+  await page.reload();
+  await startManual(page);
+  state.status.session.positions.gripper = 20;
+  state.status.session.targets.gripper = 20;
+  state.status.session.joint_limits.wrist_roll = { min: -10, max: 10 };
+  await page.getByRole('button', { name: 'Big Picture', exact: true }).click();
+  const view = page.getByRole('dialog', { name: 'Big Picture' });
+  const key = (name: string) => view.getByRole('button', { name, exact: true });
+  await expect(key('Joints')).toHaveAttribute('aria-pressed', 'true');
+  await expect(key('Forward')).toHaveCount(0);
+  const enable = view.getByRole('checkbox', { name: /Enable steps/ });
+  await expect(key('Rotate grip +2°')).toBeDisabled();
+  await enable.check();
+  await expect(key('Stop arm and disable torque')).toBeInViewport();
+  const axes = ['Base', 'Shoulder', 'Elbow', 'Wrist tilt', 'Rotate grip'];
+  for (const axis of axes) {
+    for (const sign of ['−', '+']) {
+      await expect(key(axis + ' ' + sign + '2°')).toBeInViewport({ ratio: 0.95 });
+    }
+  }
+  await page.screenshot({ path: testInfo.outputPath('joints.png') });
+  await key('5°').click();
+  expect(writes(state, '/control/step')).toHaveLength(0);
+  await key('Rotate grip +5°').dblclick();
+  await expect.poll(() => writes(state, '/control/step').length).toBe(1);
+  const command = (i: number) => writes(state, '/control/step')[i].body;
+  expect(command(0)).toEqual({
+    direction: 'joint',
+    joint: 'wrist_roll',
+    delta: 5,
+    frames: expect.any(Object),
+    expected_generation: state.status.session.generation,
+  });
+  expect(Object.keys(command(0).frames)).toHaveLength(1);
+  await key('1°').click();
+  for (const [index, axis] of axes.entries()) {
+    await key(axis + ' −1°').click();
+    await expect.poll(() => writes(state, '/control/step').length).toBe(index + 2);
+    expect(command(index + 1)).toMatchObject({ direction: 'joint', joint: joints[index], delta: -1 });
+  }
+  await key('Open gripper').click();
+  await expect.poll(() => writes(state, '/control/step').length).toBe(7);
+  expect(command(6).direction).toBe('open');
+  await key('Close gripper').click();
+  await expect.poll(() => writes(state, '/control/step').length).toBe(8);
+  expect(command(7).direction).toBe('close');
+  state.status.session.targets.wrist_roll = 10;
+  await expect(key('Rotate grip +1°')).toBeDisabled();
+  await expect(key('Rotate grip −1°')).toBeEnabled();
+  await key('XYZ').click();
+  await expect(key('Forward')).toBeVisible();
+  await key('Joints').click();
+  await expect(key('Rotate grip +1°')).toBeDisabled();
+  expect(writes(state, '/control/jog')).toHaveLength(0);
+  expect(writes(state, '/control/step')).toHaveLength(8);
+  await key('Stop arm and disable torque').click();
+  await expect.poll(() => writes(state, '/stop').length).toBe(1);
+});
+
 async function atBase(
   page: Page,
   tip = { x: 283, y: 40, z: 3.8, down: 0, min_z: 3.5, held: { x: 283, y: 40, z: 3.8 } },

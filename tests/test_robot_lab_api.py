@@ -578,6 +578,41 @@ def test_manual_pad_retracts_under_steady_load_and_checks_feedback(tmp_path, off
     asyncio.run(companion.close())
 
 
+def test_direct_joint_step_never_requests_a_tip_plan(tmp_path, monkeypatch):
+    from vla_platform import robot_lab_api
+
+    monkeypatch.setattr(robot_lab_api, "plan_step", lambda *_: pytest.fail("unexpected IK"))
+    connection(tmp_path)
+    writes = []
+    session = {"generation": 3, "mode": "manual", "torque_enabled": True}
+    caps = {"arm_steps": True, "arm_targets": True}
+
+    def handler(request):
+        if request.method == "POST":
+            assert request.url.path == "/v1/control/step"
+            writes.append(json.loads(request.content))
+        return httpx.Response(200, json={"session": session, "capabilities": caps})
+
+    companion = bridge(tmp_path, handler)
+    path = "/api/v1/robot-lab/control/step"
+    body = {
+        "direction": "joint",
+        "joint": "wrist_roll",
+        "delta": -2,
+        "expected_generation": 3,
+        "frames": {"1": 123},
+    }
+    with browser(tmp_path, companion) as client:
+        assert client.post(path, json=body).status_code == 409
+        caps["joint_steps"] = True
+        for change in ({"joint": "gripper"}, {"delta": True}, {"delta": 9}, {"tip_mm": {"z": 2}}):
+            assert client.post(path, json={**body, **change}).status_code == 422
+        assert not writes
+        assert client.post(path, json=body).is_success
+        assert writes == [body]
+    asyncio.run(companion.close())
+
+
 def test_fine_horizontal_step_requires_both_predictions_to_follow_one_axis():
     from vla_platform.robot_lab_api import fine_horizontal_step
 

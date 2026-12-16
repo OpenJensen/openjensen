@@ -286,6 +286,18 @@ class ArmStep(ArmCommand):
     direction: Literal["forward", "back", "left", "right", "up", "down", "open", "close"]
 
 
+class JointStep(ArmCommand):
+    direction: Literal["joint"]
+    joint: Literal["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll"]
+    delta: StrictInt
+
+    @model_validator(mode="after")
+    def joint_increment(self):
+        if abs(self.delta) not in (1, 2, 5):
+            raise ValueError("Choose a joint step of 1, 2 or 5 degrees")
+        return self
+
+
 class TipTarget(ArmCommand):
     direction: Literal["tip"]
     tip_mm: dict[Literal["x", "y", "z"], Annotated[StrictFloat, Field(ge=-600, le=600)]] = Field(
@@ -590,14 +602,16 @@ def check_step_feedback(last, session, plan):
 
 
 @router.post("/robot-lab/control/step")
-async def arm_step(step: ArmStep | TipTarget | GripTarget, request: Request):
-    """Send one checked step, bounded tip move in base millimetres or gripper opening in percent."""
+async def arm_step(step: ArmStep | JointStep | TipTarget | GripTarget, request: Request):
+    """Send one joint increment, tip move or gripper opening with the displayed frame stamps."""
     bridge = request.app.state.robot_lab
     status = await bridge.status()
     session = status.get("session") or {}
+    caps = status.get("capabilities", {})
     if not (
-        status.get("capabilities", {}).get("arm_steps")
-        and (isinstance(step, ArmStep) or status["capabilities"].get("arm_targets"))
+        caps.get("arm_steps")
+        and (not isinstance(step, JointStep) or caps.get("joint_steps"))
+        and (not isinstance(step, (TipTarget, GripTarget)) or caps.get("arm_targets"))
         and session.get("mode") == "manual"
         and session.get("torque_enabled")
         and session.get("generation") == step.expected_generation

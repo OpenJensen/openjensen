@@ -160,6 +160,59 @@ class SafetyTests(unittest.TestCase):
             "frames": {"2": int(now * 1_000_000)},
         }
 
+    def test_joint_step_moves_only_the_selected_motor_from_its_hold(self):
+        self.start()
+        bus = self.buses[-1]
+        for joint in JOINTS:
+            if joint == "gripper":
+                continue
+            for delta in (2, -1, 5, -5):
+                self.lab.last_jog -= 1
+                before = bus.raw.copy()
+                start = self.lab.commanded_raw[joint]
+                bus.raw[joint] -= 4  # Simulate a small, steady tracking error.
+                index = len(bus.writes)
+                self.lab.arm_step({**self.step_request("joint"), "joint": joint, "delta": delta})
+                expected = start + int(delta * 4095 / 360)
+                self.assertEqual(bus.writes[index:], [("Goal_Position", IDS[joint], expected)])
+                self.assertEqual(bus.raw, {**before, joint: expected})
+
+    def test_joint_step_checks_feedback_frames_and_saved_roll_range(self):
+        self.start()
+        bus = self.buses[-1]
+        joint = "wrist_roll"
+        self.lab.wrist_range = (-2, 2)
+        request = {**self.step_request("joint"), "joint": joint, "delta": 5}
+        before = bus.writes.copy()
+        for change in (
+            {"joint": "gripper"},
+            {"joint": "unknown"},
+            {"delta": True},
+            {"delta": 0},
+            {"delta": 10},
+            {"delta": 1.5},
+            {"frames": {"2": 1}},
+            {"expected_generation": -1},
+            {"targets": {"elbow_flex": 5}},
+        ):
+            with self.assertRaises(RequestError):
+                self.lab.arm_step({**request, **change})
+        self.assertEqual(bus.writes, before)
+        self.lab.arm_step(request)
+        self.assertLessEqual(self.lab.action[joint], 2)
+        self.assertGreater(self.lab.action[joint], 1.9)
+        self.lab.last_jog -= 1
+        with self.assertRaises(RequestError):
+            self.lab.arm_step({**self.step_request("joint"), "joint": joint, "delta": 1})
+        self.assertEqual(len(bus.writes), len(before) + 1)
+        bus.follow_goals = False
+        jog = {"joint": "elbow_flex", "delta": 1}
+        self.lab.arm_step({**self.step_request("joint"), **jog})
+        self.lab.last_jog -= 1
+        with self.assertRaisesRegex(RequestError, "encoder"):
+            self.lab.arm_step({**self.step_request("joint"), **jog})
+        self.assertEqual(len(bus.writes), len(before) + 2)
+
     def test_arm_step_gripper_is_bounded_and_never_replays_a_frame(self):
         self.start()
         bus = self.buses[-1]
