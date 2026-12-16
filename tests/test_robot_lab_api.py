@@ -507,6 +507,68 @@ def test_manual_pad_under_load_checks_the_new_goal_and_does_not_stack_lifts(tmp_
     asyncio.run(companion.close())
 
 
+@pytest.mark.parametrize("offset", [(0, -30, -4, -12, 0), (0, -29, -15, 2, 0)])
+def test_manual_pad_retracts_under_steady_load_and_checks_feedback(tmp_path, offset):
+    from vla_platform.agent_control import kinematics as k
+
+    connection(tmp_path)
+    measured = dict(zip(k.JOINTS, (0, 5, 10, -10, 0), strict=True))
+    held = {j: measured[j] + ticks * 360 / 4095 for j, ticks in zip(k.JOINTS, offset, strict=True)}
+    session = {
+        "mode": "manual",
+        "torque_enabled": True,
+        "generation": 7,
+        "positions": measured,
+        "targets": held,
+        "joint_limits": dict.fromkeys(measured, {"min": -90, "max": 90}),
+    }
+    writes = []
+    reads = 0
+
+    def handler(request):
+        nonlocal reads
+        if request.method == "POST":
+            writes.append(json.loads(request.content))
+        else:
+            reads += 1
+        return httpx.Response(200, json={"session": session, "capabilities": {"arm_steps": True}})
+
+    companion = bridge(tmp_path, handler)
+    path = "/api/v1/robot-lab/control/step"
+    body = {"expected_generation": 7, "frames": {"0": 1}, "direction": "back"}
+    with browser(tmp_path, companion) as client:
+        start, reference = k.forward(measured), k.forward(held)
+        result = client.post(path, json=body)
+        assert result.is_success, result.text
+        assert reads == 2 and len(writes) == 1
+        goal = writes[0]["targets"]
+        assert max(abs(goal[j] - measured[j]) for j in goal) <= 3
+        assert max(abs(goal[j] - held[j]) for j in goal) <= 2.7
+        loaded = {j: measured[j] + goal[j] - held[j] for j in goal}
+        for before, after in [(reference, k.forward(goal)), (start, k.forward(loaded))]:
+            assert before[0] - after[0] > 0.0005
+            assert k.norm(k.difference(after, before)) <= k.TOLERANCE_M
+            assert abs(before[2] - after[2]) < 0.001
+        # A new frame alone does not mean the first motion happened.
+        held.update(goal)
+        result = client.post(path, json={**body, "frames": {"0": 2}})
+        assert result.status_code == 409 and result.headers["x-arm-plan"] == "blocked"
+        assert len(writes) == 1
+        # Also check a lateral command whose second packet would still fit.
+        held.update(
+            {j: measured[j] + ticks * 360 / 4095 for j, ticks in zip(k.JOINTS, offset, strict=True)}
+        )
+        left = {**body, "direction": "left", "frames": {"0": 3}}
+        assert client.post(path, json=left).is_success
+        held.update(writes[-1]["targets"])
+        assert client.post(path, json={**left, "frames": {"0": 4}}).status_code == 409
+        assert len(writes) == 2
+        measured.update(held)
+        assert client.post(path, json={**left, "frames": {"0": 5}}).is_success
+        assert len(writes) == 3
+    asyncio.run(companion.close())
+
+
 def test_manual_targets_are_absolute_bounded_and_keep_grip_independent(tmp_path):
     from vla_platform.agent_control import kinematics
 

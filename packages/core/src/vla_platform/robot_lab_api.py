@@ -386,10 +386,12 @@ def manual_target(step, start, reference):
     return target
 
 
-# Standard SO101 position mode uses 4095 intervals per turn. Leave 0.3°
-# for the companion's fresh encoder read before its hard 3° step check.
+# The companion checks every new target against a fresh encoder read.
+# Keep the change to a held goal smaller than that hard limit.
 TICK_DEG = 360 / 4095
 STEP_DEG = 2.7
+READBACK_DEG = 3.0
+MAX_GAP_M = kinematics.MAX_STEP_M + kinematics.TOLERANCE_M
 
 
 def bounded_goal(measured, held, start, reference, target, limits):
@@ -403,7 +405,14 @@ def bounded_goal(measured, held, start, reference, target, limits):
     gap = math.dist(start, reference)
     worst = max(joints, key=lambda j: abs(measured[j] - held[j]))
     lag = abs(measured[worst] - held[worst])
-    if lag > 3.0 or gap > kinematics.MAX_STEP_M + 0.0005:
+    # Distinguish a stationary vertical offset from travel requested by
+    # this click. Do not use the loaded path near the base or for lateral lag.
+    vertical_load = (
+        reference[2] > start[2] >= tip_clearance(start, reference)[0] / 1000
+        and math.dist(start[:2], reference[:2]) <= 0.005
+        and kinematics.MAX_STEP_M - kinematics.TOLERANCE_M <= gap <= MAX_GAP_M
+    )
+    if lag > READBACK_DEG or (gap > kinematics.MAX_STEP_M + 0.0005 and not vertical_load):
         raise blocked(
             f"Tracking gap {gap * 1000:.1f} mm, {worst} {lag:.2f}°. "
             "Wait for the arm to settle. If unchanged, stop and check the arm."
@@ -412,10 +421,7 @@ def bounded_goal(measured, held, start, reference, target, limits):
     # Check reachability and the calibrated held pose before fitting a local step.
     kinematics.solve(target, held, limits)
     movement = kinematics.difference(target, reference)
-    distance = kinematics.norm(movement)
-    # A vertical tracking offset is already present before the click. With
-    # stable feedback, allow at most one model tolerance of additional lift.
-    # A stalled lift cannot accumulate: the next start must be within 20 mm.
+    # Prefer the normal readback margin, including for short vertical lifts.
     lift = (
         movement[:2] == (0.0, 0.0)
         and movement[2] > 0
@@ -424,18 +430,38 @@ def bounded_goal(measured, held, start, reference, target, limits):
         and math.dist(start[:2], reference[:2]) <= kinematics.TOLERANCE_M
     )
 
+    for steady in (False, True) if vertical_load else (False,):
+        result = fit_step(
+            current, previous, bounds, limits, start, reference, target, lift=lift, steady=steady
+        )
+        if result:
+            goals, verify = result
+            return goals, verify or lag > STEP_DEG or gap > kinematics.MAX_STEP_M
+    raise blocked("No checked step in that direction. Check the pose and the held position.")
+
+
+def fit_step(current, previous, bounds, limits, start, reference, target, *, lift, steady):
+    """For a steady load, refit a short step up to the companion's readback limit.
+
+    The held-goal increment stays bounded by STEP_DEG on both passes.
+    No packet from the second pass is sent without a second observation.
+    """
+    joints = kinematics.JOINTS
+    movement = kinematics.difference(target, reference)
+    distance = kinematics.norm(movement)
     # Intersect the bounds for both the unloaded and tracking-error projections.
     # Fit in whole encoder ticks so rounding does not push an axis over its limit.
     tick = math.radians(TICK_DEG)
+    readback = math.radians(READBACK_DEG if steady else STEP_DEG)
     span = math.radians(STEP_DEG)
     windows = []
     for now, old, (lo, hi) in zip(current, previous, bounds, strict=True):
-        lower = max(lo, lo + old - now, now - span, old - span)
-        upper = min(hi, hi + old - now, now + span, old + span)
+        lower = max(lo, lo + old - now, now - readback, old - span)
+        upper = min(hi, hi + old - now, now + readback, old + span)
         low = math.ceil((lower - now) / tick - 1e-9)
         high = math.floor((upper - now) / tick + 1e-9)
         if low > high:
-            raise blocked("No step inside the calibrated limits. Check the arm.")
+            return None
         windows.append((now + low * tick - old, now + high * tick - old))
 
     _, columns = kinematics.forward_radians(previous, jacobian=True)
@@ -456,10 +482,17 @@ def bounded_goal(measured, held, start, reference, target, limits):
         loaded = kinematics.forward_radians(projected)
         scale *= 0.75
         travel = max(math.dist(end, reference), math.dist(loaded, start))
-        # A short lift may extend the existing vertical lag. Never spend
-        # that allowance on a lateral command, a descent or a long move.
-        extra_lift = math.dist(end, start) > kinematics.MAX_STEP_M
-        if extra_lift and not (
+        gap_after = math.dist(end, start)
+        extra_lift = gap_after > kinematics.MAX_STEP_M
+        if steady:
+            if gap_after > MAX_GAP_M or travel > kinematics.TOLERANCE_M:
+                continue
+            if (
+                movement[2] == 0
+                and max(abs(end[2] - reference[2]), abs(loaded[2] - start[2])) > 0.0005
+            ):
+                continue
+        elif extra_lift and not (
             lift
             and travel <= kinematics.TOLERANCE_M
             and math.dist(end[:2], reference[:2]) <= 0.0005
@@ -491,8 +524,8 @@ def bounded_goal(measured, held, start, reference, target, limits):
             j: min(limits[j][1], math.degrees(q) + 1e-9)
             for j, q in zip(joints, commanded, strict=True)
         }
-        return goals, extra_lift or lag > STEP_DEG or gap > kinematics.MAX_STEP_M
-    raise blocked("Cannot make progress within joint and height limits. Check the pose.")
+        return goals, steady or extra_lift
+    return None
 
 
 def plan_step(session, step):
@@ -518,6 +551,18 @@ def plan_step(session, step):
         raise blocked(str(exc)) from None
 
 
+def check_step_feedback(last, session, plan):
+    """Do not keep advancing the same hold against a stationary arm."""
+    if last is None or last[0] != session["generation"]:
+        return
+    _, before, goals = last
+    held = session.get("targets", {})
+    if any(j not in held or abs(held[j] - goals[j]) > TICK_DEG / 2 for j in goals):
+        return  # A different command now owns the hold.
+    if all(abs(plan["measured"][j] - before[j]) < 1.5 * TICK_DEG for j in goals):
+        raise blocked("No encoder response to the last step. Stop and check the arm.")
+
+
 @router.post("/robot-lab/control/step")
 async def arm_step(step: ArmStep | TipTarget | GripTarget, request: Request):
     """Send one checked step, bounded tip move in base millimetres or gripper opening in percent."""
@@ -536,6 +581,7 @@ async def arm_step(step: ArmStep | TipTarget | GripTarget, request: Request):
     if isinstance(step, TipTarget) or step.direction in STEP_AXES:
         payload.pop("tip_mm", None)
         plan, recheck = await asyncio.to_thread(plan_step, session, step)
+        check_step_feedback(getattr(request.app.state, "last_tip_step", None), session, plan)
         if recheck:
             # Require stable feedback across companion ticks. The companion
             # still checks the generation, frames, alarms and live bus on send.
@@ -556,6 +602,12 @@ async def arm_step(step: ArmStep | TipTarget | GripTarget, request: Request):
             raise blocked("Choose a gripper opening inside the calibrated range.")
     try:
         result = await bridge.request("POST", "control/step", payload=payload)
+        if "targets" in payload:
+            request.app.state.last_tip_step = (
+                step.expected_generation,
+                payload["measured"],
+                payload["targets"],
+            )
         return JSONResponse(with_tip(result), headers={"Cache-Control": "no-store"})
     except RobotLabError as exc:
         raise HTTPException(exc.status, str(exc)) from None
