@@ -1,9 +1,11 @@
 'use client';
 
+import { useState } from 'react';
+import { ArmStepPad } from './robot-lab-step-pad';
 import { RobotLabControlDevices } from './robot-lab-devices';
 import { Icon } from '@/components/icon';
 import { robotApi, robotJoints, type RobotStatus } from '@/lib/robot-api';
-import { Heading, Notice, RangeTable, JointControl } from './robot-lab-shared';
+import { Notice, RangeTable, JointControl } from './robot-lab-shared';
 import type { RobotLabState } from './robot-lab-state';
 import { Segmented } from './ui/choice';
 
@@ -49,10 +51,25 @@ export function RobotLabTeleoperate({ lab }: { lab: RobotLabState }) {
     stop,
     targetJoint,
   } = lab;
+  const [showSteps, setShowSteps] = useState(false);
+  const manual = active ? session?.mode === 'manual' : mode === 'manual';
+  if (lab.cameraWorkspace === 'big') {
+    return <ArmStepPad lab={lab} key={String(session?.generation) + '/' + lab.selectedCameraIndices.join(',')} />;
+  }
   return (
     <>
-      <Heading title="Teleoperation" />
-      <div className="robot-lab-form">
+      <div className="robot-lab-panel-heading robot-lab-step-heading">
+        <h2>{manual && showSteps ? 'Step controls' : 'Teleoperation'}</h2>
+        {manual && (
+          <button className="secondary-button" type="button" onClick={() => setShowSteps((value) => !value)}>
+            {showSteps ? 'Joint setup' : 'Step controls'}
+          </button>
+        )}
+      </div>
+      {showSteps && manual && (
+        <ArmStepPad lab={lab} key={String(session?.generation) + '/' + lab.selectedCameraIndices.join(',')} />
+      )}
+      <div hidden={showSteps && manual && active} className="robot-lab-form">
         {mode !== 'handguide' && online && !state?.capabilities?.lerobot_position_control && (
           <Notice kind="warning">
             <strong>Earlier control profile</strong>Update the robot companion to use LeRobot SO101 control.

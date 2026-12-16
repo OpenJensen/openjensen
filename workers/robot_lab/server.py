@@ -13,6 +13,7 @@ import math
 import mimetypes
 import os
 import platform
+import re
 import secrets
 import shutil
 import signal
@@ -61,7 +62,14 @@ from lerobot_control import (
     configure_passive_leader,
     prepare_single_turn_feedback,
 )
-from motion import MiddleMotion, RestMotion, control_limits, middle_targets, step_target
+from motion import (
+    TICKS_PER_DEGREE,
+    MiddleMotion,
+    RestMotion,
+    control_limits,
+    middle_targets,
+    step_target,
+)
 from policy import PolicyRunner
 from policy_install import install_archive
 from recording import MAX_RECORDING_FPS, CaptureProbe, CaptureRate, Collection
@@ -302,6 +310,7 @@ class RobotLab:
             self.calibration_state["error"] = f"Calibration checkpoint needs inspection: {error}"
         self.heartbeat = time.monotonic()
         self.last_jog = 0.0
+        self.joint_feedback = {}
         self.writer = None
         self.recording_error = None
         self.recording_fps_mode = "manual"
@@ -882,6 +891,10 @@ class RobotLab:
                 "move_to_middle": hardware,
                 "middle_tolerance": hardware,
                 "partial_control": hardware,
+                "timed_preview": True,
+                "arm_steps": hardware,
+                "joint_steps": hardware,
+                "arm_targets": hardware,
                 "joint_sliders": hardware,
                 "large_joint_steps": hardware,
                 "recording": hardware
@@ -1961,6 +1974,152 @@ class RobotLab:
                 self.wrist_range = None
                 if self.controller is not None:
                     self.controller.bridge.safe_ranges = {}
+        return self.status()
+
+    def _joint_step(self, payload, raw, limits):
+        """Adjust one held motor goal, using the same raw increments as manual jog."""
+        joint, delta = payload.get("joint"), payload.get("delta")
+        if (
+            set(payload) != {"direction", "joint", "delta", "expected_generation", "frames"}
+            or not isinstance(joint, str)
+            or joint not in JOINTS
+            or joint == "gripper"
+            or type(delta) is not int
+            or abs(delta) not in (1, 2, 5)
+        ):
+            raise RequestError("Choose one arm joint and a 1, 2 or 5 degree step")
+        held = self.commanded_raw[joint]
+        previous = self.joint_feedback.get(joint)
+        if (
+            previous
+            and previous[:2] == (self.generation, held)
+            and abs(raw[joint] - previous[2]) < 2
+        ):
+            raise RequestError(
+                "No encoder response to the last joint step. Stop and check the arm."
+            )
+        # Do not advance an already lagging hold farther away from the encoder.
+        if (held - raw[joint]) * (1 if delta > 0 else -1) > 3 * TICKS_PER_DEGREE:
+            raise RequestError(
+                "Wait for the joint to settle. If unchanged, stop and check the arm."
+            )
+        goal = step_target(joint, delta, self.commanded_raw, self.calibration)
+        # Saved wrist travel can be narrower than the motor calibration.
+        limit = limits[joint]["max" if delta > 0 else "min"]
+        room = (limit - normalized(joint, held, self.calibration)) * TICKS_PER_DEGREE
+        bound = held + math.trunc(room + math.copysign(1e-8, room))
+        goal = min(goal, bound) if delta > 0 else max(goal, bound)
+        if (goal - held) * delta <= 0:
+            raise RequestError("Joint is already at its limit")
+        return {joint: normalized(joint, goal, self.calibration)}
+
+    def arm_step(self, payload):
+        """Admit one coordinated manual step against the live encoders and displayed views."""
+        generation = payload.get("expected_generation")
+        frames = payload.get("frames")
+        direction = payload.get("direction")
+        if (
+            type(generation) is not int
+            or not isinstance(frames, dict)
+            or not 1 <= len(frames) <= 4
+            or any(
+                not isinstance(key, str)
+                or not re.fullmatch(r"[0-9]{1,2}", key)
+                or int(key) > MAX_CAMERA_INDEX
+                for key in frames
+            )
+        ):
+            raise RequestError("Choose live cameras and a current control session")
+        with self.lock:
+            bus = self.bus
+            if (
+                generation != self.generation
+                or self.mode != "manual"
+                or not self.torque
+                or bus is None
+                or self.controller is None
+                or self.stopping
+                or set(self.calibration) != set(JOINTS)
+                or self.middle_motion is not None
+                or self.rest_motion is not None
+                or self.recording_io
+                or (self.writer and not self.writer.finalized)
+            ):
+                raise RequestError("Wait for full manual control with recording off")
+            with bus.lock:
+                if generation != self.generation or time.monotonic() - self.heartbeat > 2:
+                    raise RequestError("Control session expired")
+                raw = self._read_positions(bus, self.calibration)
+                if self.motor_alarms.get("follower"):
+                    raise RequestError("Check the motor alarm before stepping")
+                limits = self._joint_limits()
+                if direction == "joint":
+                    goals = self._joint_step(payload, raw, limits)
+                elif direction in ("open", "close"):
+                    goal = step_target(
+                        "gripper", 5 if direction == "open" else -5, raw, self.calibration
+                    )
+                    if (goal - raw["gripper"]) * (1 if direction == "open" else -1) <= 0:
+                        raise RequestError("Gripper is already at its limit")
+                    goals = {"gripper": normalized("gripper", goal, self.calibration)}
+                elif direction == "grip":
+                    opening = payload.get("opening_pct")
+                    if (
+                        set(payload)
+                        != {"direction", "expected_generation", "frames", "opening_pct"}
+                        or type(opening) not in (int, float)
+                        or not 0 <= opening <= 100
+                    ):
+                        raise RequestError("Choose a gripper opening in percent")
+                    goals = {"gripper": opening}
+                elif direction in ("forward", "back", "left", "right", "up", "down", "tip"):
+                    measured, goals = payload.get("measured"), payload.get("targets")
+                    axes = set(JOINTS) - {"gripper"}
+                    if any(
+                        not isinstance(values, dict)
+                        or set(values) != axes
+                        or any(
+                            type(v) not in (float, int) or not math.isfinite(v)
+                            for v in values.values()
+                        )
+                        for values in (measured, goals)
+                    ):
+                        raise RequestError("Invalid arm step")
+                    for j in axes:
+                        position = normalized(j, raw[j], self.calibration)
+                        if abs(measured[j] - position) > 0.3 or abs(goals[j] - position) > 3:
+                            raise RequestError(
+                                "Arm moved or step exceeds 3 degrees. Check the pose."
+                            )
+                else:
+                    raise RequestError("Unknown step direction")
+                for j, goal in goals.items():
+                    position = normalized(j, raw[j], self.calibration)
+                    if not (
+                        limits[j]["min"] <= position <= limits[j]["max"]
+                        and limits[j]["min"] <= goal <= limits[j]["max"]
+                    ):
+                        raise RequestError("Arm step outside calibrated limits")
+                now = time.monotonic()
+                if now - self.last_jog < 0.4 or any(
+                    not self.camera.fresh_preview(int(key), stamp, self.last_jog)
+                    for key, stamp in frames.items()
+                ):
+                    raise RequestError("Wait for a fresh camera frame after the previous step")
+                if generation != self.generation or self.stopping or now - self.heartbeat > 2:
+                    raise RequestError("Control session expired")
+                sent = self.controller.command(goals)
+                if generation != self.generation:
+                    raise RequestError("Session has stopped")
+                if direction == "joint":
+                    joint = payload["joint"]
+                    self.joint_feedback[joint] = (generation, sent[joint], raw[joint])
+                self.commanded_raw.update(sent)
+                self.action.update(
+                    {j: normalized(j, value, self.calibration) for j, value in sent.items()}
+                )
+                self.rest_phase = "idle"
+                self.last_jog = time.monotonic()
         return self.status()
 
     def jog(self, payload):
@@ -3055,9 +3214,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise RequestError(
                         "Choose up to four distinct preview cameras including this view"
                     )
-                image = (
-                    lab.camera.cached_jpeg(index)
-                    if lab.mode == "policy"
+                shared = (
+                    lab.mode == "policy"
                     or (
                         lab.agent_collection.state.get("status") == "recording"
                         and index in lab.agent_collection.indices
@@ -3067,6 +3225,27 @@ class Handler(BaseHTTPRequestHandler):
                         and not lab.writer.finalized
                         and index in (lab.camera_indices or [lab.camera_index])
                     )
+                )
+                if query.get("preview") == ["fast"] and hasattr(lab.camera, "preview_jpeg"):
+                    after = int(query.get("after", ["0"])[0])
+                    image, stamp = lab.camera.preview_jpeg(index, keep, after=after, shared=shared)
+                    self.send_response(200 if image is not None else 204)
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("X-Capture-Us", str(stamp))
+                    self.send_header("Content-Type", "image/jpeg")
+                    if image is not None:
+                        self.send_header("Content-Length", str(len(image)))
+                    # Reuse the authenticated loopback transport across frames.
+                    # BaseHTTPRequestHandler calls _authenticate on every request.
+                    self.connection.settimeout(8)
+                    self.end_headers()
+                    if image is not None:
+                        self.wfile.write(image)
+                    return
+                image = (
+                    lab.camera.cached_jpeg(index)
+                    if shared
                     else lab.camera.jpeg(index, keep_indices=keep)
                     if len(keep) > 1
                     else lab.camera.jpeg(index)
@@ -3231,6 +3410,8 @@ class Handler(BaseHTTPRequestHandler):
                 result = lab.rest_position(payload, save=True)
             elif path == "/v1/control/rest/return":
                 result = lab.rest_position(payload)
+            elif path == "/v1/control/step":
+                result = lab.arm_step(payload)
             elif path == "/v1/control/jog":
                 result = lab.jog(payload)
             elif path.startswith("/v1/control/wrist-range/") and path.rsplit("/", 1)[-1] in (

@@ -143,6 +143,145 @@ class SafetyTests(unittest.TestCase):
             }
         )
 
+    def step_request(self, direction="open"):
+        from unittest.mock import Mock
+
+        from camera import CameraPool
+
+        self.lab.camera = CameraPool()
+        pool = self.lab.camera
+        now = time.monotonic()
+        pool.readers[2] = (Mock(is_alive=lambda: True), threading.Event())
+        pool.frame_times[2] = now
+        pool.capture_times[2] = [now]
+        return {
+            "direction": direction,
+            "expected_generation": self.lab.generation,
+            "frames": {"2": int(now * 1_000_000)},
+        }
+
+    def test_joint_step_moves_only_the_selected_motor_from_its_hold(self):
+        self.start()
+        bus = self.buses[-1]
+        for joint in JOINTS:
+            if joint == "gripper":
+                continue
+            for delta in (2, -1, 5, -5):
+                self.lab.last_jog -= 1
+                before = bus.raw.copy()
+                start = self.lab.commanded_raw[joint]
+                bus.raw[joint] -= 4  # Simulate a small, steady tracking error.
+                index = len(bus.writes)
+                self.lab.arm_step({**self.step_request("joint"), "joint": joint, "delta": delta})
+                expected = start + int(delta * 4095 / 360)
+                self.assertEqual(bus.writes[index:], [("Goal_Position", IDS[joint], expected)])
+                self.assertEqual(bus.raw, {**before, joint: expected})
+
+    def test_joint_step_checks_feedback_frames_and_saved_roll_range(self):
+        self.start()
+        bus = self.buses[-1]
+        joint = "wrist_roll"
+        self.lab.wrist_range = (-2, 2)
+        request = {**self.step_request("joint"), "joint": joint, "delta": 5}
+        before = bus.writes.copy()
+        for change in (
+            {"joint": "gripper"},
+            {"joint": "unknown"},
+            {"delta": True},
+            {"delta": 0},
+            {"delta": 10},
+            {"delta": 1.5},
+            {"frames": {"2": 1}},
+            {"expected_generation": -1},
+            {"targets": {"elbow_flex": 5}},
+        ):
+            with self.assertRaises(RequestError):
+                self.lab.arm_step({**request, **change})
+        self.assertEqual(bus.writes, before)
+        self.lab.arm_step(request)
+        self.assertLessEqual(self.lab.action[joint], 2)
+        self.assertGreater(self.lab.action[joint], 1.9)
+        self.lab.last_jog -= 1
+        with self.assertRaises(RequestError):
+            self.lab.arm_step({**self.step_request("joint"), "joint": joint, "delta": 1})
+        self.assertEqual(len(bus.writes), len(before) + 1)
+        bus.follow_goals = False
+        jog = {"joint": "elbow_flex", "delta": 1}
+        self.lab.arm_step({**self.step_request("joint"), **jog})
+        self.lab.last_jog -= 1
+        with self.assertRaisesRegex(RequestError, "encoder"):
+            self.lab.arm_step({**self.step_request("joint"), **jog})
+        self.assertEqual(len(bus.writes), len(before) + 2)
+
+    def test_arm_step_gripper_is_bounded_and_never_replays_a_frame(self):
+        self.start()
+        bus = self.buses[-1]
+        payload = self.step_request()
+        start = bus.raw.copy()
+        self.lab.arm_step(payload)
+        self.assertEqual(bus.raw["gripper"], start["gripper"] + 195)
+        before = list(bus.writes)
+        with self.assertRaises(RequestError):
+            self.lab.arm_step(payload)
+        self.lab.last_jog -= 0.41
+        payload["frames"]["2"] -= 1
+        with self.assertRaises(RequestError):
+            self.lab.arm_step(payload)
+        self.assertEqual(bus.writes, before)
+        self.lab.arm_step(self.step_request("close"))
+        self.assertEqual(bus.raw["gripper"], start["gripper"])
+
+    def test_grip_target_only_writes_the_jaw_and_requires_live_manual_admission(self):
+        self.start()
+        bus = self.buses[-1]
+        request = {**self.step_request("grip"), "opening_pct": 18.5}
+        before = list(bus.writes)
+        for change in [
+            {"opening_pct": v} for v in (None, -1, 101, True, 0, 100, "1", float("inf"))
+        ] + [
+            {"frames": {"2": 1}},
+            {"expected_generation": -1},
+            {"targets": {"shoulder_pan": 20}},
+        ]:
+            with self.assertRaises(RequestError):
+                self.lab.arm_step({**request, **change})
+        self.assertEqual(bus.writes, before)
+        self.lab.arm_step(request)
+        self.assertEqual(
+            bus.writes[len(before) :],
+            [("Goal_Position", IDS["gripper"], denormalized("gripper", 18.5, CALIBRATION))],
+        )
+        with self.assertRaises(RequestError):
+            self.lab.arm_step(request)
+
+    def test_arm_step_checks_pose_limits_generation_and_live_views_before_any_write(self):
+        self.start()
+        bus = self.buses[-1]
+        payload = self.step_request("up")
+        measured = {j: self.lab.positions[j] for j in JOINTS if j != "gripper"}
+        goals = {**measured, "elbow_flex": measured["elbow_flex"] - 1}
+        payload.update(measured=measured, targets=goals)
+        before = list(bus.writes)
+        for change in [
+            {"expected_generation": -1},
+            {"frames": {}},
+            {"frames": {"2": 1}},
+            {"frames": {**payload["frames"], "3": 1}},
+            {"targets": {**goals, "elbow_flex": 12}},
+            {"measured": {**measured, "wrist_flex": 3}},
+            {"direction": "unknown"},
+        ]:
+            with self.assertRaises(RequestError):
+                self.lab.arm_step({**payload, **change})
+        self.lab.heartbeat -= 3
+        with self.assertRaises(RequestError):
+            self.lab.arm_step(payload)
+        self.assertEqual(bus.writes, before)
+        self.lab.heartbeat = time.monotonic()
+        self.lab.arm_step(payload)
+        self.assertLess(bus.raw["elbow_flex"], 2047)
+        self.assertEqual(bus.raw["gripper"], 2047)
+
     def test_human_control_accepts_small_endpoint_jitter_without_expanding_goals(self):
         self.start()
         bus = self.buses[-1]
@@ -1534,6 +1673,27 @@ class HttpTests(unittest.TestCase):
         self.assertIsNone(self.lab.error)
         self.assertEqual(buses[0].writes, [])
         self.assertFalse(buses[0].opened)
+
+    def test_fast_preview_reuses_connection_and_authenticates_each_request(self):
+        from unittest.mock import Mock
+
+        self.lab.camera.preview_jpeg = Mock(side_effect=[(b"jpeg", 123), (None, 123)])
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=2)
+        url = "/v1/camera.jpg?index=2&cameras=2,4&preview=fast"
+        try:
+            for after, code in [(0, 200), (123, 204)]:
+                connection.request(
+                    "GET", f"{url}&after={after}", headers={"Authorization": "Bearer " + self.token}
+                )
+                response = connection.getresponse()
+                self.assertEqual(response.status, code)
+                self.assertEqual(response.getheader("X-Capture-Us"), "123")
+                self.assertEqual(response.read(), b"jpeg" if code == 200 else b"")
+                self.assertFalse(response.will_close)
+            connection.request("GET", url)
+            self.assertEqual(connection.getresponse().status, 401)
+        finally:
+            connection.close()
 
     def test_token_required(self):
         self.assertEqual(self.get("/v1/status")[0], 401)

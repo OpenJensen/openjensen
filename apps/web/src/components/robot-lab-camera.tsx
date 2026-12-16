@@ -31,7 +31,8 @@ export function RobotLabCamera({ lab }: { lab: RobotLabState }) {
   } = lab;
   const [failedCameras, setFailedCameras] = useState<number[]>([]);
   const [expandedCamera, setExpandedCamera] = useState<number | null>(null);
-  const large = lab.cameraWorkspace && (lab.step === 3 || lab.step === 4);
+  const big = lab.cameraWorkspace === 'big' && lab.step === 3;
+  const large = !!lab.cameraWorkspace && (lab.step === 3 || lab.step === 4);
   const multipleAvailable = !!state?.capabilities?.multi_camera_recording;
   // On Run policy the preview shows the policy's views, each named as the policy names it.
   const policyViews = lab.step === 5 ? lab.policyViews : [];
@@ -56,6 +57,13 @@ export function RobotLabCamera({ lab }: { lab: RobotLabState }) {
     setCameraError(false);
     setFailedCameras([]);
   }
+  function openView(view: 'large' | 'big') {
+    resetErrors();
+    setExpandedCamera(null);
+    if (!preview || cameraError || failedCameras.length) setPreviewStamp(Date.now());
+    setPreview(true);
+    lab.setCameraWorkspace(view);
+  }
   function switchCamera(index: number, on: boolean) {
     // Without multi-camera support one camera is on at a time.
     const next = !multipleAvailable ? [index] : on ? [...indices, index] : indices.filter((item) => item !== index);
@@ -68,14 +76,16 @@ export function RobotLabCamera({ lab }: { lab: RobotLabState }) {
   return (
     <aside className="robot-lab-side">
       <section className="robot-lab-card robot-lab-cameras" aria-label="Camera preview">
-        <div className="robot-lab-card-header">
-          <h3>{large ? 'Camera view' : 'Cameras'}</h3>
-          {large && expandedCamera !== null && (
-            <button className="secondary-button" onClick={() => setExpandedCamera(null)}>
-              Show all cameras
-            </button>
-          )}
-        </div>
+        {!big && (
+          <div className="robot-lab-card-header">
+            <h3>{large ? 'Camera view' : 'Cameras'}</h3>
+            {large && expandedCamera !== null && (
+              <button className="secondary-button" onClick={() => setExpandedCamera(null)}>
+                Show all cameras
+              </button>
+            )}
+          </div>
+        )}
         {!large && (
           <div className="robot-lab-camera-actions">
             <button
@@ -98,25 +108,24 @@ export function RobotLabCamera({ lab }: { lab: RobotLabState }) {
                   : 'Start preview'}
             </button>
             {(lab.step === 3 || lab.step === 4) && (
-              <button
-                className="secondary-button"
-                disabled={!canPreview}
-                onClick={() => {
-                  resetErrors();
-                  if (!preview || cameraError || failedCameras.length) setPreviewStamp(Date.now());
-                  setPreview(true);
-                  lab.setCameraWorkspace(true);
-                }}
-              >
+              <button className="secondary-button" disabled={!canPreview} onClick={() => openView('large')}>
                 Large camera view
               </button>
             )}
+            {lab.step === 3 &&
+              (lab.active ? lab.session?.mode === 'manual' : lab.mode === 'manual') &&
+              !recording?.active && (
+                <button className="secondary-button" disabled={!canPreview} onClick={() => openView('big')}>
+                  Big Picture
+                </button>
+              )}
           </div>
         )}
         {!availableCameras.length && !policyViews.length && (
           <p className="robot-lab-camera-none">No camera found. Plug one in and press Restart devices.</p>
         )}
         <div
+          data-many={cards.length > 2}
           className="robot-lab-camera-views"
           data-single={cards.length === 1 || (expandedCamera !== null && indices.includes(expandedCamera))}
         >
@@ -155,7 +164,7 @@ export function RobotLabCamera({ lab }: { lab: RobotLabState }) {
                       {on ? 'On' : 'Off'}
                     </button>
                   )}
-                  {large && indices.length > 1 && expandedCamera !== index && (
+                  {large && !big && indices.length > 1 && expandedCamera !== index && (
                     <button
                       className="text-button"
                       aria-label={`Enlarge camera ${index}`}
@@ -184,6 +193,13 @@ export function RobotLabCamera({ lab }: { lab: RobotLabState }) {
                         key={`${index}/${previewStamp}/${indices.join(',')}`}
                         index={index}
                         indices={indices}
+                        frames={lab.displayedFrames}
+                        timed={
+                          !!state?.capabilities?.timed_preview &&
+                          lab.step === 3 &&
+                          !recording?.active &&
+                          lab.session?.mode !== 'policy'
+                        }
                         stamp={previewStamp}
                         large={large && (expandedCamera === null || expandedCamera === index)}
                         alt={

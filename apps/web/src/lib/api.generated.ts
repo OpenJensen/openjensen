@@ -2693,6 +2693,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/robot-lab/control/step": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Arm Step
+         * @description Send one joint increment, tip move or gripper opening with the displayed frame stamps.
+         */
+        post: operations["arm_step_api_v1_robot_lab_control_step_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/robot-lab/control/stop": {
         parameters: {
             query?: never;
@@ -3884,6 +3904,20 @@ export interface components {
             /** Joint */
             joint: string;
         };
+        /** ArmStep */
+        ArmStep: {
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "forward" | "back" | "left" | "right" | "up" | "down" | "open" | "close";
+            /** Expected Generation */
+            expected_generation: number;
+            /** Frames */
+            frames: {
+                [key: string]: number;
+            };
+        };
         /** Assessment */
         Assessment: {
             /**
@@ -5071,6 +5105,22 @@ export interface components {
             /** Region */
             region: string;
         };
+        /** GripTarget */
+        GripTarget: {
+            /**
+             * Direction
+             * @constant
+             */
+            direction: "grip";
+            /** Expected Generation */
+            expected_generation: number;
+            /** Frames */
+            frames: {
+                [key: string]: number;
+            };
+            /** Opening Pct */
+            opening_pct: number;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -5367,6 +5417,27 @@ export interface components {
             submission: "job" | "interactive" | "upload";
             /** Title */
             title: string;
+        };
+        /** JointStep */
+        JointStep: {
+            /** Delta */
+            delta: number;
+            /**
+             * Direction
+             * @constant
+             */
+            direction: "joint";
+            /** Expected Generation */
+            expected_generation: number;
+            /** Frames */
+            frames: {
+                [key: string]: number;
+            };
+            /**
+             * Joint
+             * @enum {string}
+             */
+            joint: "shoulder_pan" | "shoulder_lift" | "elbow_flex" | "wrist_flex" | "wrist_roll";
         };
         JsonValue: unknown;
         /** Labels */
@@ -7365,6 +7436,24 @@ export interface components {
             load: number;
             /** Score */
             score: number;
+        };
+        /** TipTarget */
+        TipTarget: {
+            /**
+             * Direction
+             * @constant
+             */
+            direction: "tip";
+            /** Expected Generation */
+            expected_generation: number;
+            /** Frames */
+            frames: {
+                [key: string]: number;
+            };
+            /** Tip Mm */
+            tip_mm: {
+                [key: string]: number;
+            };
         };
         /** TrainingCheckpoint */
         TrainingCheckpoint: {
@@ -12880,6 +12969,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    arm_step_api_v1_robot_lab_control_step_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ArmStep"] | components["schemas"]["JointStep"] | components["schemas"]["TipTarget"] | components["schemas"]["GripTarget"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -8,6 +8,8 @@ import { useWorkspace } from '@/components/workspace-context';
 import {
   robotApi,
   robotJoints,
+  BlockedArmPlan,
+  type ArmMove,
   type ControlMode,
   type RobotJoint,
   type RobotDevice,
@@ -94,12 +96,13 @@ export function useRobotLab() {
   const [cameraIndex, setCameraIndex] = useState(0);
   const [additionalCameraIndices, setAdditionalCameraIndices] = useState<number[]>([]);
   const [preview, setPreview] = useState(false);
-  const [cameraWorkspace, setCameraWorkspace] = useState(false);
+  const [cameraWorkspace, setCameraWorkspace] = useState<false | 'large' | 'big'>(false);
   // The views a chosen policy was trained on, each with the camera feeding it; the
   // preview beside Run policy shows exactly these, named as the policy names them.
   const [policyViews, setPolicyViews] = useState<{ view: string; index: number }[]>([]);
   const [previewStamp, setPreviewStamp] = useState(0);
   const [cameraError, setCameraError] = useState(false);
+  const displayedFrames = useRef(new Map<number, { capture: number; displayed: number }>());
   const [datasetId, setDatasetId] = useState('');
   const [task, setTask] = useState('');
   const [fps, setFps] = useState<number | null>(null);
@@ -891,11 +894,26 @@ export function useRobotLab() {
       return false;
     }
   }
+  async function stepArm(move: ArmMove, frames: Record<number, number>) {
+    const generation = session?.generation;
+    if (
+      generation === undefined ||
+      !ownedRef.current ||
+      !session?.torque_enabled ||
+      recording?.active ||
+      partialControl ||
+      !preview ||
+      cameraError ||
+      document.hidden
+    )
+      return;
+    return commandJoint(() => robotApi.stepArm(move, generation, frames));
+  }
   async function jog(joint: RobotJoint, delta: number) {
-    return commandJoint(() => robotApi.jog(joint, delta));
+    await commandJoint(() => robotApi.jog(joint, delta));
   }
   async function targetJoint(joint: RobotJoint, target: number) {
-    return commandJoint(() => robotApi.targetJoint(joint, target));
+    await commandJoint(() => robotApi.targetJoint(joint, target));
   }
   async function commandJoint(action: () => Promise<RobotStatus>) {
     if (!canAct || !ownsSession || session?.mode !== 'manual' || centering || jogInFlight.current) return;
@@ -909,8 +927,13 @@ export function useRobotLab() {
       if (!mounted.current || token !== epoch.current) return;
       client.setQueryData(statusKey, next);
       setError(null);
+      return true;
     } catch (failure) {
       if (mounted.current && token === epoch.current) {
+        if (failure instanceof BlockedArmPlan) {
+          void client.invalidateQueries({ queryKey: statusKey });
+          return { blocked: failure.message };
+        }
         setError(readable(failure));
         void client.invalidateQueries({ queryKey: statusKey });
       }
@@ -1252,6 +1275,7 @@ export function useRobotLab() {
     cameraError,
     cameraIndex,
     cameraWorkspace,
+    displayedFrames,
     setCameraWorkspace,
     additionalCameraIndices,
     selectedCameraIndices,
@@ -1284,6 +1308,7 @@ export function useRobotLab() {
     imported,
     isolated,
     jog,
+    stepArm,
     jogging,
     jointGuide,
     jointStep,

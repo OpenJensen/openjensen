@@ -33,6 +33,7 @@ class CameraPool:
         self.last_frames = {}
         self.frame_lock = threading.RLock()
         self.frame_times = {}
+        self.frame_ready = threading.Condition(self.frame_lock)
         self.readers = {}
         self.preview_readers = set()
         self.reader_errors = {}
@@ -182,6 +183,7 @@ class CameraPool:
             with self.frame_lock:
                 self.last_frames[index] = frame
                 self.frame_times[index] = time.monotonic()
+                self.frame_ready.notify_all()
                 self.capture_times.setdefault(index, deque(maxlen=120)).append(
                     self.frame_times[index]
                 )
@@ -270,6 +272,10 @@ class CameraPool:
             return frame, self.frame_times[index]
 
     def jpeg(self, index=0, keep_indices=None):
+        self._ensure_preview(index, keep_indices)
+        return self.cached_jpeg(index)
+
+    def _ensure_preview(self, index, keep_indices):
         if type(index) is not int or not 0 <= index <= MAX_CAMERA_INDEX:
             raise ValueError("Invalid camera index")
         # Preview must drain the camera at its capture cadence, even when a
@@ -278,6 +284,17 @@ class CameraPool:
         # decoded frame; recording can adopt the same reader without reopening.
         keep = set(keep_indices) if keep_indices is not None else {index}
         keep.add(index)
+        # Opening another device can take hundreds of milliseconds. A running
+        # reader needs no configuration change while all preview views are kept.
+        with self.frame_lock:
+            reader = self.readers.get(index)
+            if (
+                reader is not None
+                and reader[0].is_alive()
+                and not reader[1].is_set()
+                and self.preview_readers.issubset(keep)
+            ):
+                return
         with self.configuration_lock:
             with self.frame_lock:
                 unused = self.preview_readers - keep
@@ -291,7 +308,46 @@ class CameraPool:
             if not running:
                 self.read(index, keep_indices=keep)
                 self.start_reader(index, preview=True)
-        return self.cached_jpeg(index)
+
+    def preview_jpeg(self, index, keep, *, after, shared):
+        """One fresh preview per request. Never resize the recording or policy input."""
+        import cv2
+
+        if not shared:
+            self._ensure_preview(index, keep)
+        with self.frame_ready:
+            # Sleep off the device lock until the next USB read. A slower client
+            # skips all intermediate frames instead of draining a backlog.
+            self.frame_ready.wait_for(
+                lambda: int(self.frame_times.get(index, 0) * 1_000_000) != after,
+                timeout=0.075,
+            )
+            frame, captured = self.read_latest_timed(index, max_age=0.35)
+        stamp = int(captured * 1_000_000)
+        if stamp == after:
+            return None, stamp
+        height, width = frame.shape[:2]
+        if width > 960:
+            frame = cv2.resize(frame, (960, max(1, round(height * 960 / width))))
+        ok, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 72])
+        if not ok:
+            raise RuntimeError("Could not encode camera preview")
+        return encoded.tobytes(), stamp
+
+    def fresh_preview(self, index, stamp, after):
+        """Match the displayed frame against this reader's recent capture history."""
+        with self.frame_lock:
+            reader = self.readers.get(index)
+            return bool(
+                reader
+                and reader[0].is_alive()
+                and not reader[1].is_set()
+                and index not in self.reader_errors
+                and type(stamp) is int
+                and stamp > after * 1_000_000
+                and 0 <= time.monotonic() - stamp / 1_000_000 <= 0.35
+                and any(int(t * 1_000_000) == stamp for t in self.capture_times.get(index, ()))
+            )
 
     def capture_timed(self, index=0):
         """Read a fresh frame with explicit host interval, never a cached preview.
