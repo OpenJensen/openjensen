@@ -885,6 +885,7 @@ class RobotLab:
                 "partial_control": hardware,
                 "timed_preview": True,
                 "arm_steps": hardware,
+                "arm_targets": hardware,
                 "joint_sliders": hardware,
                 "large_joint_steps": hardware,
                 "recording": hardware
@@ -2012,7 +2013,17 @@ class RobotLab:
                     if (goal - raw["gripper"]) * (1 if direction == "open" else -1) <= 0:
                         raise RequestError("Gripper is already at its limit")
                     goals = {"gripper": normalized("gripper", goal, self.calibration)}
-                elif direction in ("forward", "back", "left", "right", "up", "down"):
+                elif direction == "grip":
+                    opening = payload.get("opening_pct")
+                    if (
+                        set(payload)
+                        != {"direction", "expected_generation", "frames", "opening_pct"}
+                        or type(opening) not in (int, float)
+                        or not 0 <= opening <= 100
+                    ):
+                        raise RequestError("Choose a gripper opening in percent")
+                    goals = {"gripper": opening}
+                elif direction in ("forward", "back", "left", "right", "up", "down", "tip"):
                     measured, goals = payload.get("measured"), payload.get("targets")
                     axes = set(JOINTS) - {"gripper"}
                     if any(

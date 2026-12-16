@@ -144,8 +144,9 @@ class SafetyTests(unittest.TestCase):
         )
 
     def step_request(self, direction="open"):
-        from camera import CameraPool
         from unittest.mock import Mock
+
+        from camera import CameraPool
 
         self.lab.camera = CameraPool()
         pool = self.lab.camera
@@ -176,6 +177,29 @@ class SafetyTests(unittest.TestCase):
         self.assertEqual(bus.writes, before)
         self.lab.arm_step(self.step_request("close"))
         self.assertEqual(bus.raw["gripper"], start["gripper"])
+
+    def test_grip_target_only_writes_the_jaw_and_requires_live_manual_admission(self):
+        self.start()
+        bus = self.buses[-1]
+        request = {**self.step_request("grip"), "opening_pct": 18.5}
+        before = list(bus.writes)
+        for change in [
+            {"opening_pct": v} for v in (None, -1, 101, True, 0, 100, "1", float("inf"))
+        ] + [
+            {"frames": {"2": 1}},
+            {"expected_generation": -1},
+            {"targets": {"shoulder_pan": 20}},
+        ]:
+            with self.assertRaises(RequestError):
+                self.lab.arm_step({**request, **change})
+        self.assertEqual(bus.writes, before)
+        self.lab.arm_step(request)
+        self.assertEqual(
+            bus.writes[len(before) :],
+            [("Goal_Position", IDS["gripper"], denormalized("gripper", 18.5, CALIBRATION))],
+        )
+        with self.assertRaises(RequestError):
+            self.lab.arm_step(request)
 
     def test_arm_step_checks_pose_limits_generation_and_live_views_before_any_write(self):
         self.start()

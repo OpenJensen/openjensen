@@ -403,9 +403,9 @@
           }
         },
         "required": [
-          "direction",
           "expected_generation",
-          "frames"
+          "frames",
+          "direction"
         ],
         "title": "ArmStep",
         "type": "object"
@@ -3585,6 +3585,47 @@
           "region"
         ],
         "title": "GcpConnectionConfig",
+        "type": "object"
+      },
+      "GripTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "const": "grip",
+            "title": "Direction",
+            "type": "string"
+          },
+          "expected_generation": {
+            "minimum": 0.0,
+            "title": "Expected Generation",
+            "type": "integer"
+          },
+          "frames": {
+            "maxProperties": 4,
+            "minProperties": 1,
+            "patternProperties": {
+              "^([0-9]|[1-5][0-9]|6[0-3])$": {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              }
+            },
+            "title": "Frames",
+            "type": "object"
+          },
+          "opening_pct": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "title": "Opening Pct",
+            "type": "number"
+          }
+        },
+        "required": [
+          "expected_generation",
+          "frames",
+          "direction",
+          "opening_pct"
+        ],
+        "title": "GripTarget",
         "type": "object"
       },
       "HTTPValidationError": {
@@ -9211,6 +9252,58 @@
           "score"
         ],
         "title": "Timing",
+        "type": "object"
+      },
+      "TipTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "const": "tip",
+            "title": "Direction",
+            "type": "string"
+          },
+          "expected_generation": {
+            "minimum": 0.0,
+            "title": "Expected Generation",
+            "type": "integer"
+          },
+          "frames": {
+            "maxProperties": 4,
+            "minProperties": 1,
+            "patternProperties": {
+              "^([0-9]|[1-5][0-9]|6[0-3])$": {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              }
+            },
+            "title": "Frames",
+            "type": "object"
+          },
+          "tip_mm": {
+            "additionalProperties": {
+              "maximum": 600.0,
+              "minimum": -600.0,
+              "type": "number"
+            },
+            "minProperties": 1,
+            "propertyNames": {
+              "enum": [
+                "x",
+                "y",
+                "z"
+              ]
+            },
+            "title": "Tip Mm",
+            "type": "object"
+          }
+        },
+        "required": [
+          "expected_generation",
+          "frames",
+          "direction",
+          "tip_mm"
+        ],
+        "title": "TipTarget",
         "type": "object"
       },
       "TrainingCheckpoint": {
@@ -17683,13 +17776,24 @@
     },
     "/api/v1/robot-lab/control/step": {
       "post": {
-        "description": "Plan just one 5 mm base-frame step or change gripper opening by 5 percentage points.",
+        "description": "Send one checked step, bounded tip move in base millimetres or gripper opening in percent.",
         "operationId": "arm_step_api_v1_robot_lab_control_step_post",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ArmStep"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ArmStep"
+                  },
+                  {
+                    "$ref": "#/components/schemas/TipTarget"
+                  },
+                  {
+                    "$ref": "#/components/schemas/GripTarget"
+                  }
+                ],
+                "title": "Step"
               }
             }
           },

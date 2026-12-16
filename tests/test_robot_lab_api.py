@@ -250,6 +250,124 @@ def test_arm_step_plans_one_base_frame_move_from_current_encoders(tmp_path, dire
     asyncio.run(companion.close())
 
 
+def test_manual_tip_near_the_base_shortens_down_then_blocks_only_the_unsafe_plan(tmp_path):
+    from vla_platform.agent_control import kinematics
+
+    connection(tmp_path)
+    measured = dict(zip(kinematics.JOINTS, [-9.27, 1.14, 41.0, 14.51, 0.13], strict=True))
+    session = {
+        "generation": 3,
+        "mode": "manual",
+        "torque_enabled": True,
+        "positions": {**measured, "gripper": 18},
+        "joint_limits": {
+            **dict.fromkeys(measured, {"min": -90, "max": 90}),
+            "gripper": {"min": 0.51, "max": 99.49},
+        },
+    }
+    writes = []
+    capabilities = {"arm_steps": True, "arm_targets": True}
+
+    def handler(request):
+        if request.method == "POST":
+            assert request.url.path == "/v1/control/step"
+            writes.append(json.loads(request.content))
+        return httpx.Response(200, json={"session": session, "capabilities": capabilities})
+
+    companion = bridge(tmp_path, handler)
+    context = {"expected_generation": 3, "frames": {"2": 123}}
+    path = "/api/v1/robot-lab/control/step"
+    with browser(tmp_path, companion) as client:
+        down = {**context, "direction": "down"}
+        response = client.post(path, json=down)
+        assert response.status_code == 200, response.text
+        tip = response.json()["session"]["tip_mm"]
+        assert tip["z"] == pytest.approx(4.59, abs=0.01)
+        goal = kinematics.forward(writes[-1]["targets"])
+        assert 0.003 <= goal[2] <= 0.004
+        session["positions"].update(writes[-1]["targets"])
+        status = client.get("/api/v1/robot-lab/status").json()
+        assert status["session"]["tip_mm"]["down"] == 0
+        blocked = client.post(path, json=down)
+        assert blocked.status_code == 409
+        assert blocked.headers["x-arm-plan"] == "blocked"
+        assert "Down" in blocked.json()["detail"]
+        assert len(writes) == 1
+        for direction in ["close", "up"]:
+            assert client.post(path, json={**context, "direction": direction}).status_code == 200
+        assert len(writes) == 3
+        session["positions"]["elbow_flex"] = 44
+        assert client.post(path, json=down).status_code == 409
+        assert len(writes) == 3
+        assert client.post(path, json={**context, "direction": "open"}).status_code == 200
+    asyncio.run(companion.close())
+
+
+def test_manual_targets_are_absolute_bounded_and_keep_grip_independent(tmp_path):
+    from vla_platform.agent_control import kinematics
+
+    connection(tmp_path)
+    measured = dict.fromkeys(kinematics.JOINTS, 0.0)
+    session = {
+        "mode": "manual",
+        "torque_enabled": True,
+        "generation": 3,
+        "positions": {**measured, "gripper": 18},
+        "joint_limits": {
+            **dict.fromkeys(measured, {"min": -90, "max": 90}),
+            "gripper": {"min": 0.51, "max": 99.49},
+        },
+    }
+    writes = []
+    capabilities = {"arm_steps": True, "arm_targets": True}
+
+    def handler(request):
+        if request.method == "POST":
+            assert request.url.path == "/v1/control/step"
+            writes.append(json.loads(request.content))
+        return httpx.Response(200, json={"session": session, "capabilities": capabilities})
+
+    companion = bridge(tmp_path, handler)
+    context = {"expected_generation": 3, "frames": {"2": 123}}
+    path = "/api/v1/robot-lab/control/step"
+    grip = {"direction": "grip", "opening_pct": 8.5}
+    start = kinematics.forward(measured)
+    tip = {"direction": "tip", "tip_mm": {"x": start[0] * 1000 + 5, "z": start[2] * 1000 + 4}}
+    with browser(tmp_path, companion) as client:
+        for bad in [
+            {"direction": "tip"},
+            {"direction": "tip", "tip_mm": {}},
+            {"direction": "tip", "tip_mm": {"z": -1}},
+            {"direction": "tip", "tip_mm": {"y": True}},
+            {"direction": "tip", "tip_mm": {"roll": 3}},
+            {"direction": "up", "tip_mm": {"x": 10}},
+            {**grip, "opening_pct": -1},
+            {**grip, "opening_pct": 101},
+            {**grip, "opening_pct": "5"},
+            {**grip, "tip_mm": {"x": 10}},
+            {**tip, "targets": measured},
+        ]:
+            assert client.post(path, json={**context, **bad}).status_code == 422
+        capabilities["arm_targets"] = False
+        assert client.post(path, json={**context, **grip}).status_code == 409
+        capabilities["arm_targets"] = True
+        assert not writes
+        assert client.post(path, json={**context, **grip}).status_code == 200
+        assert writes == [{**context, **grip}]
+        assert client.post(path, json={**context, **tip}).status_code == 200
+        goal = kinematics.forward(writes[-1]["targets"])
+        assert goal == pytest.approx([start[0] + 0.005, start[1], start[2] + 0.004], abs=0.0005)
+        assert set(writes[-1]["targets"]) == set(kinematics.JOINTS)
+        remote = {**context, "direction": "tip", "tip_mm": {"y": 120}}
+        assert client.post(path, json=remote).status_code == 200
+        assert len(writes) == 3
+        partial = writes[-1]["targets"]
+        assert max(map(abs, partial.values())) <= 3
+        travel = kinematics.difference(kinematics.forward(partial), start)
+        assert 0.005 < travel[1] <= kinematics.norm(travel) <= kinematics.MAX_STEP_M
+    asyncio.run(companion.close())
+
+
 def fixture_files():
     root = Path(__file__).parent / "fixtures" / "lerobot_v3_preview"
     return {

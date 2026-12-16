@@ -2704,7 +2704,7 @@ export interface paths {
         put?: never;
         /**
          * Arm Step
-         * @description Plan just one 5 mm base-frame step or change gripper opening by 5 percentage points.
+         * @description Send one checked step, bounded tip move in base millimetres or gripper opening in percent.
          */
         post: operations["arm_step_api_v1_robot_lab_control_step_post"];
         delete?: never;
@@ -5105,6 +5105,22 @@ export interface components {
             /** Region */
             region: string;
         };
+        /** GripTarget */
+        GripTarget: {
+            /**
+             * Direction
+             * @constant
+             */
+            direction: "grip";
+            /** Expected Generation */
+            expected_generation: number;
+            /** Frames */
+            frames: {
+                [key: string]: number;
+            };
+            /** Opening Pct */
+            opening_pct: number;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -7399,6 +7415,24 @@ export interface components {
             load: number;
             /** Score */
             score: number;
+        };
+        /** TipTarget */
+        TipTarget: {
+            /**
+             * Direction
+             * @constant
+             */
+            direction: "tip";
+            /** Expected Generation */
+            expected_generation: number;
+            /** Frames */
+            frames: {
+                [key: string]: number;
+            };
+            /** Tip Mm */
+            tip_mm: {
+                [key: string]: number;
+            };
         };
         /** TrainingCheckpoint */
         TrainingCheckpoint: {
@@ -12927,7 +12961,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ArmStep"];
+                "application/json": components["schemas"]["ArmStep"] | components["schemas"]["TipTarget"] | components["schemas"]["GripTarget"];
             };
         };
         responses: {

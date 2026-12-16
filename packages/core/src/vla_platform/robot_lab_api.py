@@ -234,7 +234,7 @@ class RecordingFinishRequest(BaseModel):
 
 @router.get("/robot-lab/status")
 async def status(request: Request):
-    return await request.app.state.robot_lab.status()
+    return with_tip(await request.app.state.robot_lab.status())
 
 
 RESTART_SECONDS = 30
@@ -273,14 +273,35 @@ async def restart_service(request: Request):
         await asyncio.sleep(0.5)
 
 
-class ArmStep(BaseModel):
+class ArmCommand(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    direction: Literal["forward", "back", "left", "right", "up", "down", "open", "close"]
     expected_generation: StrictInt = Field(ge=0)
     frames: dict[
         Annotated[str, StringConstraints(pattern=r"^([0-9]|[1-5][0-9]|6[0-3])$")],
         Annotated[StrictInt, Field(gt=0)],
     ] = Field(min_length=1, max_length=4)
+
+
+class ArmStep(ArmCommand):
+    direction: Literal["forward", "back", "left", "right", "up", "down", "open", "close"]
+
+
+class TipTarget(ArmCommand):
+    direction: Literal["tip"]
+    tip_mm: dict[Literal["x", "y", "z"], Annotated[StrictFloat, Field(ge=-600, le=600)]] = Field(
+        min_length=1
+    )
+
+    @model_validator(mode="after")
+    def base_plane(self):
+        if self.tip_mm.get("z", 0) < 0:
+            raise ValueError("Height must be above the base plane")
+        return self
+
+
+class GripTarget(ArmCommand):
+    direction: Literal["grip"]
+    opening_pct: StrictFloat = Field(ge=0, le=100)
 
 
 # Standard SO101 base_link axes, independent of how the cameras are mounted.
@@ -294,52 +315,119 @@ STEP_AXES = {
 }
 
 
-def plan_step(session, direction):
+# Leave the model's position tolerance plus the solver's 0.5 mm residual
+# above the base. This estimate does not measure the height of the table.
+MIN_HEIGHT_MM = kinematics.TOLERANCE_M * 1000 + 0.5
+
+
+def down_mm(z_mm):
+    available = min(5.0, z_mm - MIN_HEIGHT_MM)
+    return available if available >= 1 else 0.0
+
+
+def with_tip(status):
+    if not isinstance(status, dict):
+        return status
+    session = status.get("session")
+    if not isinstance(session, dict) or session.get("mode") != "manual":
+        return status
+    try:
+        x, y, z = (p * 1000 for p in kinematics.forward(session["positions"]))
+    except KeyError, ValueError, TypeError, OverflowError:
+        return status  # Partial manual sessions have no complete pose.
+    return {
+        **status,
+        "session": {**session, "tip_mm": {"x": x, "y": y, "z": z, "down": down_mm(z)}},
+    }
+
+
+def blocked(reason):
+    # Only a local planning refusal proves that no motor request was sent.
+    return HTTPException(409, reason, headers={"X-Arm-Plan": "blocked"})
+
+
+def plan_step(session, step):
     try:
         measured = {j: session["positions"][j] for j in kinematics.JOINTS}
         limits = {
             j: (session["joint_limits"][j]["min"], session["joint_limits"][j]["max"])
             for j in kinematics.JOINTS
         }
-        target = kinematics.forward(measured)
-        axis, sign = STEP_AXES[direction]
-        target[axis] += sign * 0.005
+        start = kinematics.forward(measured)
+        if start[2] < 0:
+            raise blocked("Tip estimated below base. Check the pose and midpoint calibration.")
+        target = start.copy()
+        if isinstance(step, TipTarget):
+            for axis, value in step.tip_mm.items():
+                target["xyz".index(axis)] = value / 1000
+            if target[2] < start[2] and target[2] * 1000 < MIN_HEIGHT_MM:
+                raise blocked(f"Down limit. Use Z ≥ {MIN_HEIGHT_MM} mm or adjust the grip.")
+            delta = kinematics.difference(target, start)
+            distance = kinematics.norm(delta)
+            if distance < 0.001:
+                raise blocked("Tip already within 1 mm of this target.")
+            # One press, one nearby goal. Never queue a path or a second command.
+            scale = min(1.0, (kinematics.MAX_STEP_M - 0.0005) / distance)
+            target = [p + d * scale for p, d in zip(start, delta, strict=True)]
+        elif step.direction == "down":
+            remaining = down_mm(start[2] * 1000)
+            if not remaining:
+                raise blocked("Down limit at the base. Use Up or adjust the grip.")
+            target[2] -= remaining / 1000
+        else:
+            axis, sign = STEP_AXES[step.direction]
+            target[axis] += sign * 0.005
         solution = kinematics.solve(target, measured, limits)
         goals = {
             j: math.degrees(angle) for j, angle in zip(kinematics.JOINTS, solution, strict=True)
         }
-        if any(abs(goals[j] - measured[j]) > 3 for j in goals):
-            raise ValueError(
-                "A 5 mm step needs too much joint travel. Choose a different direction."
-            )
+        # Fit a distant target into the same joint bounds as the step pad.
+        # Keep some room for encoder drift between planning and admission.
+        peak = max(abs(goals[j] - measured[j]) for j in goals)
+        if peak > 2.7:
+            goals = {j: measured[j] + (goals[j] - measured[j]) * 2.7 / peak for j in goals}
+        end = kinematics.forward(goals)
+        if (
+            end[2] < min(start[2], kinematics.TOLERANCE_M) - 1e-9
+            or kinematics.norm(kinematics.difference(end, start)) > kinematics.MAX_STEP_M
+            or kinematics.norm(kinematics.difference(end, target))
+            >= kinematics.norm(kinematics.difference(start, target)) - 0.0005
+        ):
+            raise blocked("No bounded progress. Choose a nearer point or raise the tip.")
         return {"targets": goals, "measured": measured}
     except KeyError, TypeError, OverflowError:
         raise HTTPException(
             409, "Read all five arm positions and calibrated limits before stepping"
         ) from None
     except ValueError as exc:
-        raise HTTPException(409, str(exc)) from None
+        raise blocked(str(exc)) from None
 
 
 @router.post("/robot-lab/control/step")
-async def arm_step(step: ArmStep, request: Request):
-    """Plan just one 5 mm base-frame step or change gripper opening by 5 percentage points."""
+async def arm_step(step: ArmStep | TipTarget | GripTarget, request: Request):
+    """Send one checked step, bounded tip move in base millimetres or gripper opening in percent."""
     bridge = request.app.state.robot_lab
     status = await bridge.status()
     session = status.get("session") or {}
     if not (
         status.get("capabilities", {}).get("arm_steps")
+        and (isinstance(step, ArmStep) or status["capabilities"].get("arm_targets"))
         and session.get("mode") == "manual"
         and session.get("torque_enabled")
         and session.get("generation") == step.expected_generation
     ):
         raise HTTPException(409, "Start a manual session with an updated robot companion")
     payload = step.model_dump()
-    if step.direction in STEP_AXES:
-        payload.update(await asyncio.to_thread(plan_step, session, step.direction))
+    if isinstance(step, TipTarget) or step.direction in STEP_AXES:
+        payload.pop("tip_mm", None)
+        payload.update(await asyncio.to_thread(plan_step, session, step))
+    elif isinstance(step, GripTarget):
+        limits = (session.get("joint_limits") or {}).get("gripper") or {}
+        if not limits.get("min", 101) <= step.opening_pct <= limits.get("max", -1):
+            raise blocked("Choose a gripper opening inside the calibrated range.")
     try:
         result = await bridge.request("POST", "control/step", payload=payload)
-        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+        return JSONResponse(with_tip(result), headers={"Cache-Control": "no-store"})
     except RobotLabError as exc:
         raise HTTPException(exc.status, str(exc)) from None
 
@@ -435,7 +523,9 @@ async def proxy(path: str, request: Request):
             return Response(
                 content, status_code=200 if content else 204, media_type=media_type, headers=headers
             )
-        return JSONResponse(result, headers={"Cache-Control": "no-store"})
+        return JSONResponse(
+            with_tip(result) if path.startswith("control/") else result, headers=headers
+        )
     except RobotLabError as exc:
         raise HTTPException(exc.status, str(exc)) from None
 
